@@ -1,0 +1,44 @@
+[
+  {
+    "document_id": "07bb6270-ed84-47ef-8464-7d810e813244",
+    "filename": "product-manual.md",
+    "content_type": "md",
+    "permission_scope": "public",
+    "chunk_count": 1,
+    "status": "indexed",
+    "summary": "# 产品能力说明书 ## A 产品 A 产品定位为面向中小企业的轻量化协同平台，优势在于部署快、配置简单、上手成本低，适合标准化流程管理、审批流转和基础数据看板场景。 ## B 产品 B 产品定位为面向集团型客户的综合运营平台，支持复杂组织架构、多租户权限隔离、自定义流程编排和更",
+    "file_path": "/Users/mac/Documents/Aoffer/program/agentic-knowledge-hub/data/samples/product-manual.md",
+    "tags": [],
+    "source": "upload",
+    "created_at": "2026-03-22T20:52:15",
+    "updated_at": "2026-03-22T20:52:15"
+  },
+  {
+    "document_id": "72510289-4181-4dbd-9fd8-40c6fc40be98",
+    "filename": "ops-weekly-report.md",
+    "content_type": "md",
+    "permission_scope": "public",
+    "chunk_count": 1,
+    "status": "indexed",
+    "summary": "# 运营周报 ## 用户增长 本周平台日活用户较上周增长 12.6%，增长主要来自新上线活动页、短信召回以及企业微信社群转化。 ## 转化表现 新用户注册转化率从 18.2% 提升到 21.5%，其中移动端落地页优化贡献显著。 ## 风险与问题 - 部分渠道流量质量不稳定，跳出率",
+    "file_path": "/Users/mac/Documents/Aoffer/program/agentic-knowledge-hub/data/samples/ops-weekly-report.md",
+    "tags": [],
+    "source": "upload",
+    "created_at": "2026-03-22T20:52:15",
+    "updated_at": "2026-03-22T20:52:15"
+  },
+  {
+    "document_id": "f767bdb2-27c7-4d23-af48-191f066f4e59",
+    "filename": "expense-policy.md",
+    "content_type": "md",
+    "permission_scope": "public",
+    "chunk_count": 1,
+    "status": "indexed",
+    "summary": "# 员工报销管理制度 ## 适用范围 本制度适用于公司正式员工、外派员工及经审批的项目协作人员。 ## 差旅住宿标准 - 一线城市住宿标准不超过 500 元 / 晚 - 新一线及省会城市住宿标准不超过 380 元 / 晚 - 其他城市住宿标准不超过 300 元 / 晚 ## 报销",
+    "file_path": "/Users/mac/Documents/Aoffer/program/agentic-knowledge-hub/data/samples/expense-policy.md",
+    "tags": [],
+    "source": "upload",
+    "created_at": "2026-03-22T20:52:15",
+    "updated_at": "2026-03-22T20:52:15"
+  }
+]

@@ -1,0 +1,11 @@
+.DS_Store
+.env
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+coverage/
+data/uploads/*
+!data/uploads/.gitkeep
+*.pyc
