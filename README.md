@@ -7,13 +7,17 @@ This project is an enterprise knowledge QA platform built with `Qwen + LangChain
 
 ## 快速导航 | Quick Navigation
 
-- 当前增强版 | Current enhanced version: `v1.1.0`
+> 许可声明 | License Notice:
+> 本项目为源码开放（source-available）项目，默认仅允许学习、研究与非商业用途，禁止商用。
+> This is a source-available project for non-commercial use only.
+
+- 当前增强版 | Current enhanced version: `v1.2.0`
 - 旧版稳定回退 | Stable rollback version: `v1.0.0`
 - 旧版维护分支 | Legacy maintenance branch: `release/v1.0.0`
 - 架构文档 | Architecture: [docs/architecture.md](docs/architecture.md)
 - 开发文档 | Development: [docs/development.md](docs/development.md)
 - API 文档 | API: [docs/api.md](docs/api.md)
-- 当前版本说明 | Current release note: [docs/releases/v1.1.0.md](docs/releases/v1.1.0.md)
+- 当前版本说明 | Current release note: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md)
 
 ## 项目亮点 | Highlights
 
@@ -114,7 +118,8 @@ flowchart LR
 | 版本 | 定位 | 说明 |
 | --- | --- | --- |
 | `v1.0.0` | 旧版稳定基线 | 首个完整可运行版本，适合回退与对照 |
-| `v1.1.0` | 当前增强版 | 新增 12-Agent 闭环、前端懒加载工作台、可视化大屏与强化反馈面板 |
+| `v1.1.0` | 里程碑增强版 | 新增 12-Agent 闭环、前端懒加载工作台、可视化大屏与强化反馈面板 |
+| `v1.2.0` | 当前增强版 | 新增运行时配置中心、实时执行进度回传、文档重切分能力与更健壮的检索配置 |
 
 | Version | Purpose | Notes |
 | --- | --- | --- |
@@ -211,7 +216,42 @@ OPENAI_BASE_URL=http://127.0.0.1:11434/v1
 LLM_MODEL=qwen3:1.7b
 VISION_MODEL=qwen2.5vl:3b
 EMBEDDING_MODEL=qwen3-embedding:0.6b
+EMBEDDING_DIMENSIONS=0
+EMBEDDING_BATCH_SIZE=16
+EMBEDDING_NORMALIZE=true
+EMBEDDING_ENCODING_FORMAT=float
+RETRIEVAL_CANDIDATE_MULTIPLIER=4
+RETRIEVAL_VECTOR_WEIGHT=0.7
+RETRIEVAL_KEYWORD_WEIGHT=0.3
+MILVUS_METRIC_TYPE=IP
 ```
+
+可调参数说明 | Tunable embedding parameters:
+
+- `EMBEDDING_MODEL`
+  - 指定 embedding 模型名称
+  - Selects the embedding model name
+- `EMBEDDING_DIMENSIONS`
+  - 当模型支持时可手动指定向量维度，`0` 表示使用模型默认维度
+  - When supported by the provider, overrides output dimensions; `0` keeps provider defaults
+- `EMBEDDING_BATCH_SIZE`
+  - 控制文档入库和重建向量时的批量大小
+  - Controls batching for indexing and rebuilding embeddings
+- `EMBEDDING_NORMALIZE`
+  - 是否对向量做归一化，建议和 `Milvus` 相似度度量一起调
+  - Enables vector normalization, useful with similarity metric tuning
+- `EMBEDDING_ENCODING_FORMAT`
+  - OpenAI 兼容接口的编码格式参数，默认 `float`
+  - Encoding format for OpenAI-compatible embedding APIs
+- `RETRIEVAL_VECTOR_WEIGHT / RETRIEVAL_KEYWORD_WEIGHT`
+  - 控制语义召回和关键词召回的融合权重
+  - Controls hybrid retrieval score weights
+- `RETRIEVAL_CANDIDATE_MULTIPLIER`
+  - 控制 Milvus 初始候选召回倍数
+  - Controls the initial candidate pool size
+- `MILVUS_METRIC_TYPE`
+  - 可选 `IP / COSINE / L2`，需和 embedding 归一化策略一起考虑
+  - Supports `IP / COSINE / L2`, should be tuned together with vector normalization
 
 ## 主要接口 | Main APIs
 
@@ -236,3 +276,24 @@ EMBEDDING_MODEL=qwen3-embedding:0.6b
 - The repository follows a manual release policy
 - Tags and GitHub releases are created only on explicit request
 - No automatic release workflow is configured
+
+## 开源协作 | Open Source Collaboration
+
+- 许可证 | License: `Non-Commercial Source License (NCSL)`（见 `LICENSE`）
+- 贡献指南 | Contributing Guide: `CONTRIBUTING.md`
+- 行为准则 | Code of Conduct: `CODE_OF_CONDUCT.md`
+- 安全策略 | Security Policy: `SECURITY.md`
+- 变更日志 | Changelog: `CHANGELOG.md`
+
+商业使用说明 | Commercial use policy:
+
+- 默认不授权任何商业使用行为
+- 如需商用授权，请联系维护者获取单独商业许可
+
+## 发布步骤 | Release Steps
+
+1. 更新 `CHANGELOG.md` 与 `docs/releases/vX.Y.Z.md`
+2. 提交代码并合并到主分支
+3. 打标签：`git tag -a vX.Y.Z -m "release: vX.Y.Z"`
+4. 推送标签：`git push origin vX.Y.Z`
+5. 在 GitHub Releases 里使用对应标签发布版本说明

@@ -627,6 +627,22 @@ button {
   margin-bottom: 22px;
 }
 
+.live-tag {
+  position: relative;
+  overflow: hidden;
+}
+
+.live-tag::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 70%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: sweep 1.8s ease-in-out infinite;
+}
+
 .cockpit-grid {
   display: grid;
   grid-template-columns: 1.4fr 0.8fr;
@@ -791,6 +807,24 @@ button {
   padding: 16px 18px;
 }
 
+.side-panel-card {
+  position: sticky;
+  top: 18px;
+}
+
+.side-panel-card .ant-card-body {
+  max-height: calc(100vh - 90px);
+  overflow: auto;
+}
+
+.document-item .ant-list-item-action {
+  margin-inline-start: 12px;
+}
+
+.document-item .ant-list-item-action > li {
+  padding-inline: 4px;
+}
+
 .ant-tabs .ant-tabs-tab {
   padding: 10px 4px;
   font-weight: 600;
@@ -826,6 +860,16 @@ button {
   }
 }
 
+@keyframes sweep {
+  from {
+    left: -120%;
+  }
+
+  to {
+    left: 140%;
+  }
+}
+
 @media (max-width: 1280px) {
   .message-board {
     max-height: none;
@@ -834,6 +878,15 @@ button {
   .trace-grid,
   .cockpit-grid {
     grid-template-columns: 1fr;
+  }
+
+  .side-panel-card {
+    position: static;
+  }
+
+  .side-panel-card .ant-card-body {
+    max-height: none;
+    overflow: visible;
   }
 }
 

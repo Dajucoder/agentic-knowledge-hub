@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from app.core.config import get_settings
@@ -45,6 +46,7 @@ class AgentState(TypedDict, total=False):
     confidence: float
     warning: str
     follow_up_questions: list[str]
+    progress_callback: Callable[[dict[str, Any]], None]
 
 
 class KnowledgeWorkflow:
@@ -121,7 +123,13 @@ class KnowledgeWorkflow:
         except Exception:
             return None
 
-    def run(self, question: str, permission_scope: str | None, history: list[dict]) -> AgentState:
+    def run(
+        self,
+        question: str,
+        permission_scope: str | None,
+        history: list[dict],
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentState:
         state: AgentState = {
             "question": question,
             "permission_scope": permission_scope,
@@ -131,6 +139,7 @@ class KnowledgeWorkflow:
             "retrieval_round": 0,
             "critique_round": 0,
             "current_queries": [],
+            "progress_callback": progress_callback,
         }
         if self.graph is not None:
             return self.graph.invoke(state)
@@ -264,7 +273,27 @@ class KnowledgeWorkflow:
     def _append_trace(self, state: AgentState, trace: AgentTrace) -> list[dict]:
         history = list(state.get("agent_trace", []))
         history.append(trace.model_dump())
+        self._publish_progress(state, history)
         return history
+
+    def _publish_progress(self, state: AgentState, agent_trace: list[dict]) -> None:
+        callback = state.get("progress_callback")
+        if not callable(callback):
+            return
+        callback(
+            {
+                "status": "running",
+                "question": state.get("question", ""),
+                "answer": state.get("answer", ""),
+                "confidence": state.get("confidence", 0),
+                "citations": [item.model_dump() for item in self.citations(state)],
+                "route": state.get("route", state.get("route_hint", "processing")),
+                "used_history": len(state.get("history", [])),
+                "warning": state.get("warning", ""),
+                "follow_up_questions": state.get("follow_up_questions", []),
+                "agent_trace": agent_trace,
+            }
+        )
 
     def _route_after_plan(self, state: AgentState) -> str:
         if state.get("need_decomposition"):
@@ -511,7 +540,10 @@ class KnowledgeWorkflow:
         return {"reranked": reranked, "agent_trace": self._append_trace(state, trace)}
 
     def _answer(self, state: AgentState) -> AgentState:
-        snippets = [item["content"] for item in state.get("reranked") or state.get("retrieved", [])]
+        snippets = [
+            f"[来源: {item['document_name']} | score={float(item.get('score', 0)):.2f}]\n{item['content']}"
+            for item in state.get("reranked") or state.get("retrieved", [])
+        ]
         answer = self.llm.answer(
             state["question"],
             snippets,

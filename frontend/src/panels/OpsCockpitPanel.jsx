@@ -9,7 +9,7 @@ import {
 
 const { Paragraph, Text, Title } = Typography;
 
-export default function OpsCockpitPanel({ activeResult, sessions, overview }) {
+export default function OpsCockpitPanel({ activeResult, sessions, overview, lastRefreshAt }) {
   const swimlanes = swimlaneFromTrace(activeResult?.agent_trace || []);
   const funnel = retrievalFunnelFromResult(activeResult);
   const sessionTrend = sessionTrendFromSessions(sessions);
@@ -23,11 +23,13 @@ export default function OpsCockpitPanel({ activeResult, sessions, overview }) {
           <Title level={3}>多 Agent 执行大屏</Title>
         </div>
         <Space wrap>
+          <Tag color="processing" className="live-tag">实时刷新 5s</Tag>
           <Tag color="green">{activeResult?.route || "待执行"}</Tag>
           <Tag color="blue">{overview?.knowledge?.total_documents || 0} docs</Tag>
           <Tag color="gold">{sessions.length} sessions</Tag>
         </Space>
       </div>
+      <Text type="secondary">最近刷新：{formatDateTime(lastRefreshAt || sessions?.[0]?.updated_at)}</Text>
 
       <div className="cockpit-grid">
         <div className="cockpit-panel">
@@ -123,6 +125,7 @@ export default function OpsCockpitPanel({ activeResult, sessions, overview }) {
               <Tag color={activeResult.warning ? "gold" : "green"}>
                 {activeResult.warning ? "需人工核对" : "回答稳定"}
               </Tag>
+              {activeResult.status === "running" ? <Tag color="processing">执行中</Tag> : null}
               <Text>回答置信度：{Math.round((activeResult.confidence || 0) * 100)}%</Text>
               <Text>引用片段数：{activeResult.citations?.length || 0}</Text>
               <Text>最近一次执行：{formatDateTime(sessions?.[0]?.updated_at)}</Text>

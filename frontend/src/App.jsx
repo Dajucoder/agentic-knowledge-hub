@@ -49,13 +49,16 @@ import {
   getHealth,
   getOverview,
   getPolicyOverview,
+  getRuntimeConfig,
   getSession,
   listDocuments,
   listSessions,
   rebuildEmbeddings,
+  rechunkDocuments,
   reindexDocument,
   searchKnowledge,
   submitChatFeedback,
+  updateRuntimeConfig,
   uploadDocument
 } from "./api";
 import PanelSkeleton from "./components/PanelSkeleton";
@@ -72,6 +75,7 @@ const DocumentPreviewPanel = lazy(() => import("./panels/DocumentPreviewPanel"))
 const SearchWorkbenchPanel = lazy(() => import("./panels/SearchWorkbenchPanel"));
 const AgentCatalogPanel = lazy(() => import("./panels/AgentCatalogPanel"));
 const OpsCockpitPanel = lazy(() => import("./panels/OpsCockpitPanel"));
+const SystemSettingsPanel = lazy(() => import("./panels/SystemSettingsPanel"));
 
 const { Header, Content } = Layout;
 const { Title, Paragraph, Text } = Typography;
@@ -149,6 +153,41 @@ const topologySections = [
   }
 ];
 
+const runtimeEditableFields = [
+  "llm_provider",
+  "openai_api_key",
+  "openai_base_url",
+  "llm_model",
+  "vision_model",
+  "embedding_model",
+  "llm_timeout_seconds",
+  "default_permission_scope",
+  "max_history_messages",
+  "top_k",
+  "chunk_size",
+  "chunk_overlap",
+  "answer_temperature",
+  "retrieval_candidate_multiplier",
+  "retrieval_vector_weight",
+  "retrieval_keyword_weight"
+];
+
+function buildRuntimeConfigPayload(values) {
+  const payload = {};
+  runtimeEditableFields.forEach((field) => {
+    const value = values?.[field];
+    if (value == null) return;
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (!text) return;
+      payload[field] = text;
+      return;
+    }
+    payload[field] = value;
+  });
+  return payload;
+}
+
 function sleep(timeout) {
   return new Promise((resolve) => {
     window.setTimeout(resolve, timeout);
@@ -181,6 +220,7 @@ export default function App() {
   const [overview, setOverview] = useState(null);
   const [agents, setAgents] = useState([]);
   const [policy, setPolicy] = useState({ route_stats: [], feedback_count: 0 });
+  const [runtimeConfig, setRuntimeConfig] = useState(null);
   const [documents, setDocuments] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [sessionId, setSessionId] = useState("");
@@ -200,11 +240,15 @@ export default function App() {
   const [searching, setSearching] = useState(false);
   const [feedbacking, setFeedbacking] = useState(false);
   const [rebuildingEmbeddings, setRebuildingEmbeddings] = useState(false);
+  const [rechunking, setRechunking] = useState(false);
+  const [savingRuntimeConfig, setSavingRuntimeConfig] = useState(false);
+  const [lastCockpitRefreshAt, setLastCockpitRefreshAt] = useState("");
   const [error, setError] = useState("");
   const [bootStatus, setBootStatus] = useState("loading");
   const [bootMessage, setBootMessage] = useState("正在连接知识中台服务...");
   const [resultTab, setResultTab] = useState("sources");
   const [sideTab, setSideTab] = useState("knowledge");
+  const [activeRequestSessionId, setActiveRequestSessionId] = useState("");
 
   const deferredMessages = useDeferredValue(messages);
   const deferredSearchResults = useDeferredValue(searchResults);
@@ -214,6 +258,67 @@ export default function App() {
     initialize();
   }, []);
 
+  useEffect(() => {
+    if (bootStatus !== "ready") {
+      return undefined;
+    }
+    let cancelled = false;
+
+    async function refreshCockpitSilently() {
+      if (document.hidden || loading || savingRuntimeConfig || rechunking) {
+        return;
+      }
+      try {
+        const [overviewData, sessionsData, policyData] = await Promise.all([
+          getOverview(userId),
+          listSessions(userId),
+          getPolicyOverview()
+        ]);
+        if (cancelled) return;
+        startTransition(() => {
+          setOverview(overviewData);
+          setSessions(sessionsData);
+          setPolicy(policyData);
+        });
+        setLastCockpitRefreshAt(new Date().toISOString());
+      } catch (_error) {
+        // Keep silent to avoid interrupting user operations; explicit actions still show errors.
+      }
+    }
+
+    const timer = window.setInterval(refreshCockpitSilently, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [bootStatus, userId, loading, savingRuntimeConfig, rechunking]);
+
+  useEffect(() => {
+    if (!loading || !activeRequestSessionId) return undefined;
+    let cancelled = false;
+
+    async function pollSession() {
+      while (!cancelled) {
+        try {
+          const session = await getSession(activeRequestSessionId);
+          if (!cancelled && session.session_id === activeRequestSessionId) {
+            syncSessionContext(session);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(err.message);
+          }
+        }
+        await sleep(900);
+      }
+    }
+
+    pollSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, activeRequestSessionId]);
+
   async function initialize() {
     setBootStatus("loading");
     setBootMessage("正在连接知识中台服务...");
@@ -221,13 +326,16 @@ export default function App() {
     try {
       await retry(() => getHealth(), 3, 800);
 
-      const [overviewData, documentsData, sessionsData, agentsData, policyData] = await Promise.all([
+      const [overviewData, documentsData, sessionsData, agentsData, policyData, runtimeConfigData] = await Promise.all([
         retry(() => getOverview(userId), 2, 600),
         retry(() => listDocuments(), 2, 600),
         retry(() => listSessions(userId), 2, 600),
         retry(() => getAgents(), 2, 600),
-        retry(() => getPolicyOverview(), 2, 600)
+        retry(() => getPolicyOverview(), 2, 600),
+        retry(() => getRuntimeConfig(), 2, 600)
       ]);
+
+      const initialScope = runtimeConfigData?.default_permission_scope || permissionScope || "public";
 
       startTransition(() => {
         setOverview(overviewData);
@@ -235,7 +343,10 @@ export default function App() {
         setSessions(sessionsData);
         setAgents(agentsData);
         setPolicy(policyData);
+        setRuntimeConfig(runtimeConfigData);
+        setPermissionScope(initialScope);
       });
+      setLastCockpitRefreshAt(new Date().toISOString());
 
       const totalDocs = overviewData?.knowledge?.total_documents ?? documentsData.length ?? 0;
       if (totalDocs === 0) {
@@ -248,7 +359,7 @@ export default function App() {
         });
       }
 
-      const initialSession = await createSession(userId, permissionScope, "默认演示会话");
+      const initialSession = await createSession(userId, initialScope, "默认演示会话");
       setSessionId(initialSession.session_id);
       setMessages(defaultMessages);
       setActiveResult(null);
@@ -283,6 +394,12 @@ export default function App() {
   async function refreshPolicy() {
     const data = await getPolicyOverview();
     startTransition(() => setPolicy(data));
+    return data;
+  }
+
+  async function refreshRuntimeConfig() {
+    const data = await getRuntimeConfig();
+    startTransition(() => setRuntimeConfig(data));
     return data;
   }
 
@@ -337,14 +454,28 @@ export default function App() {
   async function handleAsk(nextQuestion = question) {
     if (!nextQuestion.trim() || !sessionId) return;
     const currentQuestion = nextQuestion.trim();
+    const currentSessionId = sessionId;
     setLoading(true);
+    setActiveRequestSessionId(currentSessionId);
     setError("");
     setLastQuestion(currentQuestion);
+    setResultTab("trace");
     setMessages((prev) => [...prev, { role: "user", content: currentQuestion, metadata: {} }]);
+    setActiveResult({
+      key: `running-${Date.now()}`,
+      status: "running",
+      route: "processing",
+      confidence: 0,
+      used_history: Math.max(messages.length - 1, 0),
+      warning: "",
+      citations: [],
+      follow_up_questions: [],
+      agent_trace: []
+    });
     setQuestion("");
     try {
       const result = await askQuestion({
-        session_id: sessionId,
+        session_id: currentSessionId,
         user_id: userId,
         question: currentQuestion,
         permission_scope: permissionScope
@@ -352,15 +483,27 @@ export default function App() {
       const resultKey = `${Date.now()}`;
       setActiveResult({ ...result, key: resultKey });
       setSelectedResultKey(resultKey);
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: result.answer, metadata: { ...result, key: resultKey } }
-      ]);
+      setMessages((prev) => {
+        const next = [...prev];
+        for (let index = next.length - 1; index >= 0; index -= 1) {
+          if (next[index].role === "assistant" && next[index].metadata?.status === "running") {
+            next[index] = {
+              ...next[index],
+              content: result.answer,
+              metadata: { ...result, key: resultKey }
+            };
+            return next;
+          }
+        }
+        next.push({ role: "assistant", content: result.answer, metadata: { ...result, key: resultKey } });
+        return next;
+      });
       await Promise.all([refreshSessions(), refreshOverview(), refreshPolicy()]);
       setResultTab("sources");
     } catch (err) {
       setError(err.message);
     } finally {
+      setActiveRequestSessionId("");
       setLoading(false);
     }
   }
@@ -471,6 +614,51 @@ export default function App() {
     }
   }
 
+  async function handleRechunkDocuments() {
+    setRechunking(true);
+    setError("");
+    try {
+      const result = await rechunkDocuments();
+      await Promise.all([refreshDocuments(), refreshOverview()]);
+      message.success(
+        `已重切分 ${result.updated_documents || 0}/${result.total_documents || 0} 个文档（chunk=${result.chunk_size}, overlap=${result.chunk_overlap}）`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRechunking(false);
+    }
+  }
+
+  async function handleSaveRuntimeConfig(values) {
+    setSavingRuntimeConfig(true);
+    setError("");
+    try {
+      const oldChunkSize = runtimeConfig?.chunk_size;
+      const oldChunkOverlap = runtimeConfig?.chunk_overlap;
+      const next = await updateRuntimeConfig(buildRuntimeConfigPayload(values));
+      startTransition(() => setRuntimeConfig(next));
+      if (next.default_permission_scope) {
+        setPermissionScope(next.default_permission_scope);
+      }
+      await Promise.all([refreshOverview(), refreshDocuments(), refreshAgents(), refreshPolicy(), refreshSessions()]);
+      const chunkingChanged = oldChunkSize !== next.chunk_size || oldChunkOverlap !== next.chunk_overlap;
+      if (chunkingChanged) {
+        const result = await rechunkDocuments();
+        await Promise.all([refreshDocuments(), refreshOverview()]);
+        message.success(
+          `系统配置已保存，并按新分块参数重切分 ${result.updated_documents || 0}/${result.total_documents || 0} 个文档`
+        );
+        return;
+      }
+      message.success("系统配置已保存，后端已按新参数重载");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingRuntimeConfig(false);
+    }
+  }
+
   async function handleDeleteSession(sessionToDelete) {
     setError("");
     try {
@@ -571,7 +759,8 @@ export default function App() {
     { key: "knowledge", label: "知识库" },
     { key: "preview", label: "文档预览" },
     { key: "search", label: "检索实验" },
-    { key: "agents", label: "Agent 架构" }
+    { key: "agents", label: "Agent 架构" },
+    { key: "settings", label: "系统设置" }
   ];
 
   const resultPanel = {
@@ -604,6 +793,8 @@ export default function App() {
         onReindexDocument={handleReindexDocument}
         onDeleteDocument={handleDeleteDocument}
         onRebuildEmbeddings={handleRebuildEmbeddings}
+        onRechunkDocuments={handleRechunkDocuments}
+        rechunking={rechunking}
         rebuildingEmbeddings={rebuildingEmbeddings}
         uploading={uploading}
         uploadProgress={uploadProgress}
@@ -619,7 +810,14 @@ export default function App() {
         results={deferredSearchResults}
       />
     ),
-    agents: <AgentCatalogPanel agents={agents} />
+    agents: <AgentCatalogPanel agents={agents} />,
+    settings: (
+      <SystemSettingsPanel
+        config={runtimeConfig}
+        saving={savingRuntimeConfig}
+        onSave={handleSaveRuntimeConfig}
+      />
+    )
   }[sideTab];
 
   if (bootStatus !== "ready") {
@@ -910,7 +1108,12 @@ export default function App() {
           </Row>
 
           <Suspense fallback={<PanelSkeleton />}>
-            <OpsCockpitPanel activeResult={activeResult} sessions={sessions} overview={overview} />
+            <OpsCockpitPanel
+              activeResult={activeResult}
+              sessions={sessions}
+              overview={overview}
+              lastRefreshAt={lastCockpitRefreshAt}
+            />
           </Suspense>
 
           <Row gutter={[22, 22]}>
@@ -1074,7 +1277,7 @@ export default function App() {
             </Col>
 
             <Col xs={24} xl={8}>
-              <Card bordered={false} className="glass-card">
+              <Card bordered={false} className="glass-card side-panel-card">
                 <Tabs activeKey={sideTab} onChange={setSideTab} items={sideTabItems} destroyInactiveTabPane />
                 <Suspense fallback={<PanelSkeleton />}>{sidePanel}</Suspense>
               </Card>

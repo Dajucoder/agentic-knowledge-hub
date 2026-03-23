@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from app.agents.workflow import KnowledgeWorkflow
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, clear_settings_cache, get_settings
 from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
@@ -21,21 +21,38 @@ from app.schemas.knowledge import (
     SearchRequest,
 )
 from app.schemas.policy import ChatFeedbackRequest, ChatFeedbackResponse, PolicyOverview
-from app.schemas.system import AgentDescriptor, SystemOverview
+from app.schemas.system import AgentDescriptor, RuntimeSettings, RuntimeSettingsUpdate, SystemOverview
 from app.services.cache import CacheService
 from app.services.feedback_store import FeedbackStore
 from app.services.knowledge_base import KnowledgeBaseService
 from app.services.retrieval import EmbeddingService, HybridRetriever
+from app.services.runtime_config import RuntimeConfigService
 from app.services.session_store import SessionStore
 
 router = APIRouter(prefix="/api/v1")
 
-knowledge_base = KnowledgeBaseService()
-session_store = SessionStore()
-retriever = HybridRetriever(EmbeddingService())
-cache_service = CacheService()
-feedback_store = FeedbackStore()
-workflow = KnowledgeWorkflow(knowledge_base, feedback_store=feedback_store)
+knowledge_base: KnowledgeBaseService
+session_store: SessionStore
+retriever: HybridRetriever
+cache_service: CacheService
+feedback_store: FeedbackStore
+workflow: KnowledgeWorkflow
+runtime_config: RuntimeConfigService
+
+
+def bootstrap_runtime() -> None:
+    global knowledge_base, session_store, retriever, cache_service, feedback_store, workflow, runtime_config
+    clear_settings_cache()
+    knowledge_base = KnowledgeBaseService()
+    session_store = SessionStore()
+    retriever = HybridRetriever(EmbeddingService())
+    cache_service = CacheService()
+    feedback_store = FeedbackStore()
+    workflow = KnowledgeWorkflow(knowledge_base, feedback_store=feedback_store)
+    runtime_config = RuntimeConfigService()
+
+
+bootstrap_runtime()
 
 SAMPLE_QUESTIONS = [
     "报销制度中差旅住宿标准和审批流程是什么？",
@@ -63,6 +80,24 @@ def overview(user_id: str | None = None) -> SystemOverview:
 @router.get("/system/agents", response_model=list[AgentDescriptor])
 def list_agents() -> list[AgentDescriptor]:
     return [AgentDescriptor(**item) for item in workflow.describe_agents()]
+
+
+@router.get("/system/runtime-config", response_model=RuntimeSettings)
+def get_runtime_config() -> RuntimeSettings:
+    return RuntimeSettings(**runtime_config.current())
+
+
+@router.put("/system/runtime-config", response_model=RuntimeSettings)
+def update_runtime_config(payload: RuntimeSettingsUpdate) -> RuntimeSettings:
+    updates = payload.model_dump(exclude_none=True)
+    current = runtime_config.current()
+    next_chunk_size = updates.get("chunk_size", current["chunk_size"])
+    next_chunk_overlap = updates.get("chunk_overlap", current["chunk_overlap"])
+    if next_chunk_overlap >= next_chunk_size:
+        raise HTTPException(status_code=422, detail="chunk_overlap 必须小于 chunk_size")
+    runtime_config.update(updates)
+    bootstrap_runtime()
+    return RuntimeSettings(**runtime_config.current())
 
 
 @router.get("/system/policy", response_model=PolicyOverview)
@@ -162,6 +197,11 @@ def rebuild_embeddings() -> dict[str, int]:
     return knowledge_base.rebuild_embeddings()
 
 
+@router.post("/knowledge/rechunk")
+def rechunk_documents() -> dict[str, int]:
+    return knowledge_base.rechunk_all_documents()
+
+
 @router.post("/knowledge/search")
 def search_knowledge(payload: SearchRequest):
     return retriever.retrieve(
@@ -215,11 +255,43 @@ def chat(payload: ChatRequest, settings: Settings = Depends(get_settings)) -> Ch
         cached.pop("cache_hit", None)
         return ChatResponse(**cached, cache_hit=True)
 
-    state = workflow.run(
-        question=payload.question,
-        permission_scope=permission_scope,
-        history=[message.model_dump() for message in session.messages[-settings.max_history_messages :]],
-    )
+    session_store.begin_assistant_run(session.session_id, payload.question)
+
+    def publish_progress(snapshot: dict) -> None:
+        trace = snapshot.get("agent_trace", [])
+        latest = trace[-1]["label"] if trace else "初始化"
+        content = f"多 Agent 正在执行：已完成 {len(trace)} 个步骤，当前节点 {latest}。"
+        session_store.update_pending_assistant(
+            session.session_id,
+            content=content,
+            metadata_updates=snapshot,
+        )
+
+    try:
+        state = workflow.run(
+            question=payload.question,
+            permission_scope=permission_scope,
+            history=[message.model_dump() for message in session.messages[-settings.max_history_messages :]],
+            progress_callback=publish_progress,
+        )
+    except Exception as exc:
+        session_store.finalize_pending_assistant(
+            session.session_id,
+            "本轮问答执行失败，请稍后重试。",
+            metadata={
+                "status": "failed",
+                "question": payload.question,
+                "answer": "本轮问答执行失败，请稍后重试。",
+                "confidence": 0,
+                "citations": [],
+                "route": "failed",
+                "used_history": min(len(session.messages), settings.max_history_messages),
+                "warning": str(exc),
+                "follow_up_questions": [],
+                "agent_trace": [],
+            },
+        )
+        raise
     answer = state.get("answer", "未能生成答案。")
 
     response = ChatResponse(
@@ -233,9 +305,8 @@ def chat(payload: ChatRequest, settings: Settings = Depends(get_settings)) -> Ch
         follow_up_questions=state.get("follow_up_questions", []),
         agent_trace=state.get("agent_trace", []),
     )
-    session_store.append(
+    session_store.finalize_pending_assistant(
         session.session_id,
-        "assistant",
         answer,
         metadata=response.model_dump(mode="json"),
     )

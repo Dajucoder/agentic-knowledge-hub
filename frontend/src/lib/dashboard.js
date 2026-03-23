@@ -16,9 +16,13 @@ export function formatDateTime(value) {
 
 export function resultHistoryFromMessages(messages) {
   return (messages || [])
-    .filter((item) => item.role === "assistant" && item.metadata?.agent_trace?.length)
+    .filter(
+      (item) =>
+        item.role === "assistant" &&
+        (item.metadata?.agent_trace?.length || item.metadata?.status === "running")
+    )
     .map((item, index) => ({
-      key: `${item.created_at || index}`,
+      key: item.metadata?.key || `${item.created_at || index}`,
       created_at: item.created_at,
       answer: item.content,
       ...item.metadata

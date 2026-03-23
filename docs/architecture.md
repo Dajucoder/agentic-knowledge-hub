@@ -7,6 +7,7 @@
 - 前端工作台：`React + Ant Design`
 - API 服务：`FastAPI`
 - Agent 编排层：`LangGraph`
+- 运行时配置层：`RuntimeConfigService + runtime_settings.json`
 - LLM 能力层：`LangChain + OpenAI Compatible API + Qwen / Ollama`
 - 检索层：`Milvus + BM25 + Rerank`
 - 存储层：`MySQL + Redis + JSON fallback`
@@ -26,7 +27,9 @@
 ### 服务层
 
 - 问答接口
+- 运行时配置接口
 - 文档上传与重建索引接口
+- 文档重切分接口
 - 检索实验接口
 - 会话接口
 - 策略反馈接口
@@ -130,6 +133,14 @@ flowchart LR
 - 关键词召回：`BM25 / keyword_score`
 - 精排：`Rerank`
 
+检索参数支持运行时配置：
+
+- `RETRIEVAL_CANDIDATE_MULTIPLIER`
+- `RETRIEVAL_VECTOR_WEIGHT`
+- `RETRIEVAL_KEYWORD_WEIGHT`
+- `MILVUS_METRIC_TYPE`
+- `EMBEDDING_DIMENSIONS / EMBEDDING_BATCH_SIZE / EMBEDDING_NORMALIZE`
+
 ### 检索链路图
 
 ```mermaid
@@ -210,3 +221,25 @@ flowchart LR
 - Grafana 仪表板
 - Trace 链路追踪
 - 告警通知
+
+## 11. 运行时配置与热重载
+
+- 配置来源优先级：`runtime_settings.json` > `.env` 默认值
+- 更新入口：`GET/PUT /api/v1/system/runtime-config`
+- 更新行为：刷新配置缓存并重新初始化核心服务（知识库、检索器、会话服务、工作流）
+
+优点：
+
+- 不改镜像即可在线调参
+- 可快速验证分块参数、路由与检索权重
+- 在演示场景下显著降低运维成本
+
+## 12. 实时执行进度机制
+
+问答流程在服务端写入“运行中助手消息”，并在工作流各节点持续更新 metadata：
+
+- `status=running` 时前端轮询会话详情
+- `agent_trace` 逐步增长
+- 回答完成后自动 `finalize_pending_assistant`
+
+该机制用于提升可观测性，降低用户等待期间的空白感。

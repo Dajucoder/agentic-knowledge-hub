@@ -23,6 +23,7 @@ export default function AnswerSourcePanel({
         <Tag color="green">route {activeResult.route}</Tag>
         <Tag color="blue">confidence {formatScore(activeResult.confidence)}</Tag>
         <Tag color="gold">history {activeResult.used_history}</Tag>
+        {activeResult.status === "running" ? <Tag color="processing">running</Tag> : null}
         <Tag color={activeResult.cache_hit ? "purple" : "default"}>
           cache {activeResult.cache_hit ? "hit" : "miss"}
         </Tag>
@@ -46,15 +47,19 @@ export default function AnswerSourcePanel({
         </div>
       ) : null}
 
+      {activeResult.status === "running" ? (
+        <Alert type="info" showIcon message="多 Agent 正在执行中，引用片段和轨迹会自动刷新。" />
+      ) : null}
+
       {activeResult.warning ? <Alert type="warning" showIcon message={activeResult.warning} /> : null}
 
       <div className="feedback-strip">
         <Text strong>这次回答质量如何？</Text>
         <Space>
-          <Button loading={feedbacking} onClick={() => onFeedback(5)}>
+          <Button loading={feedbacking} disabled={activeResult.status === "running"} onClick={() => onFeedback(5)}>
             很好
           </Button>
-          <Button loading={feedbacking} onClick={() => onFeedback(2)}>
+          <Button loading={feedbacking} disabled={activeResult.status === "running"} onClick={() => onFeedback(2)}>
             需要优化
           </Button>
         </Space>
@@ -83,7 +88,7 @@ export default function AnswerSourcePanel({
 
       <Space wrap>
         {(activeResult.follow_up_questions || []).map((item) => (
-          <Button key={item} className="prompt-pill" onClick={() => onAsk(item)}>
+          <Button key={item} className="prompt-pill" disabled={activeResult.status === "running"} onClick={() => onAsk(item)}>
             {item}
           </Button>
         ))}

@@ -94,6 +94,59 @@ class SessionStore:
         self._flush()
         self._cache_session(record)
 
+    def begin_assistant_run(self, session_id: str, question: str) -> None:
+        placeholder = {
+            "status": "running",
+            "question": question,
+            "answer": "",
+            "confidence": 0,
+            "citations": [],
+            "route": "processing",
+            "used_history": 0,
+            "warning": "",
+            "follow_up_questions": [],
+            "agent_trace": [],
+        }
+        self.append(
+            session_id,
+            "assistant",
+            "正在分析问题并执行多 Agent 流程...",
+            metadata=placeholder,
+        )
+
+    def update_pending_assistant(
+        self,
+        session_id: str,
+        *,
+        content: str | None = None,
+        metadata_updates: dict | None = None,
+    ) -> None:
+        record = self._sessions[session_id]
+        for message in reversed(record.messages):
+            if message.role != "assistant" or message.metadata.get("status") != "running":
+                continue
+            if content is not None:
+                message.content = content
+            if metadata_updates:
+                message.metadata.update(metadata_updates)
+            record.updated_at = datetime.utcnow()
+            self._flush()
+            self._cache_session(record)
+            return
+
+    def finalize_pending_assistant(self, session_id: str, content: str, metadata: dict) -> None:
+        record = self._sessions[session_id]
+        for message in reversed(record.messages):
+            if message.role != "assistant" or message.metadata.get("status") != "running":
+                continue
+            message.content = content
+            message.metadata = metadata
+            record.updated_at = datetime.utcnow()
+            self._flush()
+            self._cache_session(record)
+            return
+        self.append(session_id, "assistant", content, metadata=metadata)
+
     def get(self, session_id: str) -> SessionRecord | None:
         if self.redis_client is not None:
             try:

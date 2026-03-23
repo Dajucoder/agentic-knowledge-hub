@@ -6,6 +6,9 @@ function buildUrl(path) {
 
 async function parseJsonResponse(response) {
   const contentType = response.headers.get("content-type") || "";
+  if (response.status === 204) {
+    return null;
+  }
   if (!contentType.includes("application/json")) {
     const text = await response.text();
     if (text.trim().startsWith("<!doctype") || text.trim().startsWith("<html")) {
@@ -16,11 +19,47 @@ async function parseJsonResponse(response) {
   return response.json();
 }
 
+function extractErrorMessage(payload) {
+  const detail = payload?.detail;
+  if (!detail) {
+    return "请求失败";
+  }
+  if (typeof detail === "string") {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (!item) return "";
+        if (typeof item === "string") return item;
+        const location = Array.isArray(item.loc) ? item.loc.join(".") : "";
+        const reason = item.msg || item.message || "参数校验失败";
+        return location ? `${location}: ${reason}` : reason;
+      })
+      .filter(Boolean);
+    if (messages.length > 0) {
+      return messages.join("; ");
+    }
+  }
+  return typeof detail === "object" ? JSON.stringify(detail) : String(detail);
+}
+
 async function request(path, options = {}) {
   const response = await fetch(buildUrl(path), options);
   if (!response.ok) {
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      try {
+        const payload = await response.json();
+        throw new Error(extractErrorMessage(payload));
+      } catch (error) {
+        if (error instanceof Error) {
+          throw error;
+        }
+      }
+    }
     const text = await response.text();
-    throw new Error(text || "Request failed");
+    throw new Error(text || "请求失败");
   }
   return parseJsonResponse(response);
 }
@@ -36,6 +75,18 @@ export async function getOverview(userId) {
 
 export async function getAgents() {
   return request("/api/v1/system/agents");
+}
+
+export async function getRuntimeConfig() {
+  return request("/api/v1/system/runtime-config");
+}
+
+export async function updateRuntimeConfig(payload) {
+  return request("/api/v1/system/runtime-config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
 }
 
 export async function getPolicyOverview() {
@@ -136,6 +187,12 @@ export async function bootstrapSamples() {
 
 export async function rebuildEmbeddings() {
   return request("/api/v1/knowledge/rebuild-embeddings", {
+    method: "POST"
+  });
+}
+
+export async function rechunkDocuments() {
+  return request("/api/v1/knowledge/rechunk", {
     method: "POST"
   });
 }

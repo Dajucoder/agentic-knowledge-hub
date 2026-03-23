@@ -25,6 +25,8 @@ export default function KnowledgeLibraryPanel({
   onReindexDocument,
   onDeleteDocument,
   onRebuildEmbeddings,
+  onRechunkDocuments,
+  rechunking,
   rebuildingEmbeddings,
   uploading,
   uploadProgress
@@ -38,11 +40,16 @@ export default function KnowledgeLibraryPanel({
         </div>
         <Space wrap>
           <Tag color="green">{documents.length} docs</Tag>
+          <Button loading={rechunking} onClick={onRechunkDocuments}>
+            按当前分块重切分
+          </Button>
           <Button icon={<ReloadOutlined />} loading={rebuildingEmbeddings} onClick={onRebuildEmbeddings}>
             重建 Embeddings
           </Button>
         </Space>
       </div>
+
+      <Text type="secondary">如果你刚调整了 Chunk Size / Overlap，请先执行“按当前分块重切分”。</Text>
 
       {uploading ? (
         <div className="upload-progress-card">

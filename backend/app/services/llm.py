@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any, Iterable
 
 from app.core.config import get_settings
@@ -107,6 +108,62 @@ class LLMService:
             return json.loads(self._normalize_json_text(raw))
         except Exception:
             return None
+
+    def _normalize_answer_text(self, text: str) -> str:
+        return re.sub(r"\s+", " ", text).strip().lower()
+
+    def _looks_like_context_dump(self, answer: str, context_blocks: list[str]) -> bool:
+        normalized_answer = self._normalize_answer_text(answer)
+        if not normalized_answer:
+            return True
+        normalized_context = self._normalize_answer_text(" ".join(context_blocks))
+        if not normalized_context:
+            return False
+        if normalized_answer in normalized_context and len(normalized_answer) >= 120:
+            return True
+        if normalized_context in normalized_answer and len(normalized_context) >= 120:
+            return True
+        if len(normalized_answer) >= int(len(normalized_context) * 0.78):
+            overlap = sum(1 for block in context_blocks if self._normalize_answer_text(block[:120]) in normalized_answer)
+            if overlap >= max(2, min(4, len(context_blocks))):
+                return True
+        return False
+
+    def _extractive_answer(self, question: str, context_blocks: list[str], route: str) -> str:
+        document_names: list[str] = []
+        evidence: list[str] = []
+        seen: set[str] = set()
+
+        for block in context_blocks:
+            lines = [line.strip(" -") for line in block.splitlines() if line.strip()]
+            for line in lines:
+                if line.startswith("[来源:") and "]" in line:
+                    name = line.split("]", 1)[0].replace("[来源:", "").strip()
+                    if name and name not in document_names:
+                        document_names.append(name)
+                    continue
+                normalized = self._normalize_answer_text(line)
+                if len(normalized) < 12 or normalized in seen:
+                    continue
+                seen.add(normalized)
+                evidence.append(line)
+                if len(evidence) >= 5:
+                    break
+            if len(evidence) >= 5:
+                break
+
+        intro = {
+            "comparison": "基于检索到的知识片段，先给出差异结论：",
+            "workflow": "基于检索到的知识片段，流程可以整理为：",
+            "summary": "基于检索到的知识片段，核心结论如下：",
+            "retrieval": "基于检索到的知识片段，可确认的信息如下：",
+        }.get(route, "基于检索到的知识片段，整理后的回答如下：")
+        evidence_lines = evidence[:4] or ["当前已检索到相关片段，但可直接归纳的信息较少。"]
+        source_text = "、".join(document_names[:3]) if document_names else "当前命中的知识文档"
+        lines = [intro]
+        lines.extend(f"{index + 1}. {item}" for index, item in enumerate(evidence_lines))
+        lines.append(f"来源：{source_text}。如需我继续细化，可按制度条款、产品模块或风险点继续展开。")
+        return "\n".join(lines)
 
     def _route_fallback(self, question: str) -> dict[str, Any]:
         route = "general"
@@ -388,7 +445,8 @@ class LLMService:
     ) -> str:
         history = history or []
         plan = plan or []
-        context = "\n\n".join(context_blocks)
+        context_list = [str(item).strip() for item in context_blocks if str(item).strip()]
+        context = "\n\n".join(context_list)
         if not context.strip():
             return "当前知识库中没有检索到足够依据，建议补充文档后再提问。"
         raw = self._invoke_chat(
@@ -409,19 +467,9 @@ class LLMService:
             ),
             temperature=self.settings.answer_temperature,
         )
-        if raw.strip():
+        if raw.strip() and not self._looks_like_context_dump(raw.strip(), context_list):
             return raw.strip()
-        route_tip = {
-            "comparison": "已按对比问题方式整理。",
-            "workflow": "已按流程步骤方式整理。",
-            "summary": "已按总结归纳方式整理。",
-            "retrieval": "已按知识检索结果方式整理。",
-        }.get(route, "已按知识问答方式整理。")
-        return (
-            f"{route_tip}\n基于已检索到的企业知识，以下是整理后的回答：\n"
-            f"{context[:1200]}\n\n"
-            "以上内容来自知识库片段，请结合引用来源进一步确认。"
-        )
+        return self._extractive_answer(question, context_list, route)
 
     def suggest_follow_ups(self, question: str, citations: list[dict]) -> list[str]:
         if not citations:

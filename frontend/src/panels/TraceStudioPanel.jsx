@@ -1,4 +1,4 @@
-import { Button, Empty, Space, Tag, Typography } from "antd";
+import { Button, Empty, Space, Spin, Tag, Typography } from "antd";
 
 import { formatDateTime } from "../lib/dashboard";
 
@@ -10,6 +10,14 @@ export default function TraceStudioPanel({
   selectedResultKey,
   onSelectResult
 }) {
+  if (activeResult?.status === "running" && !activeResult?.agent_trace?.length) {
+    return (
+      <Space direction="vertical" size={18} className="full-width">
+        <Spin tip="多 Agent 正在规划和检索，执行轨迹会自动刷新..." />
+      </Space>
+    );
+  }
+
   if (!activeResult?.agent_trace?.length) {
     return <Empty description="发起一次问答后，可看到真实的多 Agent 执行轨迹" />;
   }

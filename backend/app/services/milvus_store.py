@@ -44,7 +44,7 @@ class MilvusStore:
         self.client.create_collection(
             collection_name=self.settings.milvus_collection,
             dimension=dimension,
-            metric_type="IP",
+            metric_type=self.settings.milvus_metric_type,
             consistency_level="Strong",
         )
 

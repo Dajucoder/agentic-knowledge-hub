@@ -43,6 +43,46 @@
 - 方法：`GET`
 - 路径：`/system/policy`
 
+### 1.5 运行时配置读取
+
+- 方法：`GET`
+- 路径：`/system/runtime-config`
+
+返回示例（节选）：
+
+```json
+{
+  "llm_provider": "ollama",
+  "llm_provider_overridden": true,
+  "chunk_size": 500,
+  "chunk_size_overridden": false,
+  "retrieval_vector_weight": 0.7,
+  "retrieval_keyword_weight": 0.3
+}
+```
+
+### 1.6 运行时配置更新
+
+- 方法：`PUT`
+- 路径：`/system/runtime-config`
+
+请求示例：
+
+```json
+{
+  "llm_model": "qwen3:1.7b",
+  "chunk_size": 600,
+  "chunk_overlap": 120,
+  "retrieval_vector_weight": 0.75,
+  "retrieval_keyword_weight": 0.25
+}
+```
+
+说明：
+
+- 更新后会触发后端配置重载
+- 当 `chunk_overlap >= chunk_size` 时返回 `422`
+
 ## 2. 知识库接口
 
 ### 2.1 上传文档
@@ -119,6 +159,23 @@
 }
 ```
 
+### 2.11 全量重切分
+
+- 方法：`POST`
+- 路径：`/knowledge/rechunk`
+
+响应示例：
+
+```json
+{
+  "updated_documents": 3,
+  "skipped_documents": 0,
+  "total_documents": 3,
+  "chunk_size": 500,
+  "chunk_overlap": 80
+}
+```
+
 ## 3. 会话接口
 
 ### 3.1 创建会话
@@ -181,6 +238,7 @@
 - `follow_up_questions`
 - `agent_trace`
 - `cache_hit`
+- `status`
 
 ### 4.2 问答反馈
 
@@ -227,6 +285,13 @@
 - `status`
 - `summary`
 
+### 运行中会话占位消息 metadata
+
+- `status`: `running | failed | completed`
+- `agent_trace`: 已执行节点轨迹
+- `route`: 当前路由或阶段
+- `warning`: 风险提示或异常信息
+
 ## 7. 错误排查
 
 如果前端报：
@@ -238,3 +303,9 @@
 - 前端请求到了 HTML 页面
 - `/api` 没有代理到后端
 - `localhost:5173` 被其他 Vite 服务占用
+
+另外常见 `422` 场景：
+
+- `chunk_overlap >= chunk_size`
+- 检索权重不在 `0..1`
+- `max_history_messages` 或 `top_k` 超出允许范围
