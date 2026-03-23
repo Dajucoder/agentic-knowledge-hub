@@ -93,23 +93,36 @@
 
 1. `supervisor`
 2. `understand`
-3. `decompose`
-4. `retrieve`
-5. `rerank`
-6. `answer`
-7. `validate`
-8. `follow_up`
+3. `plan`
+4. `decompose`
+5. `retrieve`
+6. `reflect_retrieval`
+7. `rewrite_query`
+8. `rerank`
+9. `answer`
+10. `critique`
+11. `validate`
+12. `follow_up`
 
 对应 Agent：
 
 - `supervisor_agent`
 - `understand_agent`
+- `planning_agent`
 - `decompose_agent`
 - `retrieve_agent`
+- `evidence_review_agent`
+- `query_rewrite_agent`
 - `rerank_agent`
 - `answer_agent`
+- `critique_agent`
 - `validate_agent`
 - `follow_up_agent`
+
+当前采用双闭环范式：
+
+- 检索反思闭环：`retrieve -> reflect_retrieval -> rewrite_query -> retrieve`
+- 生成修订闭环：`answer -> critique -> answer`，必要时 `critique -> rewrite_query`
 
 ### 4.3 路由策略
 
@@ -137,6 +150,9 @@
 - 检索实验台
 - 策略反馈面板
 - 多 Agent 拓扑展示
+- Agent 流程泳道图
+- 检索召回漏斗
+- 会话活跃趋势图
 
 ## 6. 环境变量说明
 
@@ -222,7 +238,16 @@ docker compose up -d --build
 - 网关：`http://localhost`
 - Prometheus：`http://localhost:9090`
 
-## 8. 本地 Ollama 使用方式
+## 8. 发布策略
+
+当前仓库采用手动发布策略：
+
+- 允许手动创建 `tag`
+- 允许手动创建 GitHub `release`
+- 不配置自动发版工作流
+- 只有在明确提出“现在发版”时才执行发布动作
+
+## 9. 本地 Ollama 使用方式
 
 推荐拉取：
 
@@ -240,9 +265,9 @@ docker compose exec ollama ollama pull qwen3-embedding:0.6b
 docker compose exec ollama ollama pull qwen2.5vl:3b
 ```
 
-## 9. 知识库开发说明
+## 10. 知识库开发说明
 
-### 9.1 文档接入流程
+### 10.1 文档接入流程
 
 1. 上传文件
 2. `DocumentParser` 解析内容块
@@ -252,7 +277,7 @@ docker compose exec ollama ollama pull qwen2.5vl:3b
 6. 写入 `Milvus`
 7. 刷新前端概览和文档列表
 
-### 9.2 重建索引
+### 10.2 重建索引
 
 适合以下场景：
 

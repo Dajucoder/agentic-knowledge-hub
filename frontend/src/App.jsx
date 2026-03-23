@@ -108,6 +108,47 @@ const agentOrder = [
   "follow_up_agent"
 ];
 
+const topologySections = [
+  {
+    key: "orchestration",
+    title: "编排与规划层",
+    subtitle: "负责路由决策、问题理解、执行计划与复杂任务拆解",
+    loop: "Supervisor -> Understand -> Planning -> Decompose",
+    agents: [
+      "supervisor_agent",
+      "understand_agent",
+      "planning_agent",
+      "decompose_agent"
+    ]
+  },
+  {
+    key: "retrieval",
+    title: "检索反思闭环",
+    subtitle: "检索、证据反思、查询重写与精排形成召回优化环",
+    loop: "Retrieve -> Evidence Review -> Query Rewrite -> Retrieve -> Rerank",
+    agents: [
+      "retrieve_agent",
+      "evidence_review_agent",
+      "query_rewrite_agent",
+      "rerank_agent"
+    ]
+  },
+  {
+    key: "generation",
+    title: "生成修订闭环",
+    subtitle: "答案生成与审稿协同，必要时回到检索或再次改写答案",
+    loop: "Answer -> Critique -> Answer / Query Rewrite",
+    agents: ["answer_agent", "critique_agent"]
+  },
+  {
+    key: "governance",
+    title: "治理收敛层",
+    subtitle: "结果校验、风险提示与追问建议负责最终收敛",
+    loop: "Validate -> Follow-up",
+    agents: ["validate_agent", "follow_up_agent"]
+  }
+];
+
 function sleep(timeout) {
   return new Promise((resolve) => {
     window.setTimeout(resolve, timeout);
@@ -494,9 +535,16 @@ export default function App() {
     }
   ];
 
+  const agentMap = Object.fromEntries(agents.map((item) => [item.key, item]));
   const topologyAgents = agentOrder
-    .map((key) => agents.find((item) => item.key === key))
+    .map((key) => agentMap[key])
     .filter(Boolean);
+  const topologyGroups = topologySections
+    .map((section) => ({
+      ...section,
+      agents: section.agents.map((key) => agentMap[key]).filter(Boolean)
+    }))
+    .filter((section) => section.agents.length);
   const scopeStats = Object.entries(overview?.knowledge?.scopes || {});
   const sourceStats = Object.entries(overview?.knowledge?.source_types || {});
   const indexedFiles = overview?.knowledge?.indexed_files || [];
@@ -721,15 +769,36 @@ export default function App() {
                   当前链路不仅包含规划、检索、生成和校验，还增加了证据反思、查询重写和答案审稿环路，
                   每轮对话都会记录真实的闭环执行轨迹。
                 </Paragraph>
-                <div className="topology-flow">
-                  {topologyAgents.map((agent, index) => (
-                    <div key={agent.key} className="topology-step">
-                      <div className={`topology-node ${agent.key === "supervisor_agent" ? "is-supervisor" : ""}`}>
-                        <span className="topology-index">{index + 1}</span>
-                        <strong>{agent.name}</strong>
-                        <small>{agent.outputs.join(" / ")}</small>
+                <div className="topology-summary-strip">
+                  <Tag color="blue">{topologyAgents.length} Agents</Tag>
+                  <Tag color="purple">2 Closed Loops</Tag>
+                  <Tag color="gold">{activeResult?.agent_trace?.length || 0} Runtime Steps</Tag>
+                </div>
+                <div className="topology-flow topology-flow-grid">
+                  {topologyGroups.map((group) => (
+                    <div key={group.key} className="topology-lane">
+                      <div className="topology-lane-head">
+                        <div>
+                          <Text strong>{group.title}</Text>
+                          <div className="topology-lane-copy">{group.subtitle}</div>
+                        </div>
+                        <Tag color={group.key === "retrieval" || group.key === "generation" ? "purple" : "blue"}>
+                          {group.agents.length} agents
+                        </Tag>
                       </div>
-                      {index < topologyAgents.length - 1 ? <div className="topology-arrow">→</div> : null}
+                      <div className="topology-lane-loop">{group.loop}</div>
+                      <div className="topology-lane-nodes">
+                        {group.agents.map((agent, index) => (
+                          <div key={agent.key} className="topology-step">
+                            <div className={`topology-node ${agent.key === "supervisor_agent" ? "is-supervisor" : ""}`}>
+                              <span className="topology-index">{agentOrder.indexOf(agent.key) + 1}</span>
+                              <strong>{agent.name}</strong>
+                              <small>{agent.outputs.join(" / ")}</small>
+                            </div>
+                            {index < group.agents.length - 1 ? <div className="topology-arrow">→</div> : null}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -745,6 +814,14 @@ export default function App() {
                   <div className="legend-card">
                     <Text type="secondary">最近执行时间</Text>
                     <Text strong>{formatDateTime(sessions?.[0]?.updated_at)}</Text>
+                  </div>
+                  <div className="legend-card">
+                    <Text type="secondary">检索闭环</Text>
+                    <Text strong>{"证据反思 -> 查询重写 -> 再检索"}</Text>
+                  </div>
+                  <div className="legend-card">
+                    <Text type="secondary">生成闭环</Text>
+                    <Text strong>{"答案审稿 -> 再生成 / 回检索"}</Text>
                   </div>
                 </div>
               </Card>
