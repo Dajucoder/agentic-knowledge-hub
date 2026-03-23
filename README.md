@@ -2,10 +2,30 @@
 
 面向企业内部制度文档、产品资料、运营报表、图片类说明文档等多源异构数据，构建一套基于 `Qwen + LangChain/LangGraph + Milvus` 的企业知识问答系统。系统融合 `RAG` 检索增强生成、多智能体协同、多模态文档解析、混合检索、可解释溯源与权限隔离能力，支持从文档接入、知识构建、检索问答到前端交互、监控部署的完整工程链路。
 
+> 企业级知识中台 Demo，覆盖文档接入、混合检索、多 Agent 闭环问答、前端工作台、监控部署与 GitHub 版本发布链路。
+
+## 快速导航
+
+- 当前增强版：`v1.1.0`
+- 旧版稳定回退：`v1.0.0`
+- 旧版维护分支：`release/v1.0.0`
+- 后端接口文档：`/docs`
+- 运行文档：[docs/development.md](docs/development.md)
+- 架构说明：[docs/architecture.md](docs/architecture.md)
+- API 说明：[docs/api.md](docs/api.md)
+- 版本说明：[docs/releases/v1.1.0.md](docs/releases/v1.1.0.md)
+
 当前仓库版本建议按以下方式理解：
 
 - `v1.0.0`：旧版稳定基线，用于回退与 release 维护
 - `v1.1.0`：当前增强版，包含闭环多 Agent、前端懒加载工作台和可视化大屏
+
+## 版本概览
+
+| 版本 | 定位 | 说明 |
+| --- | --- | --- |
+| `v1.0.0` | 稳定基线 | 首个完整可运行版本，适合作为旧版回退点 |
+| `v1.1.0` | 当前增强版 | 新增闭环多 Agent、每轮可视化 Trace、知识库增强管理、懒加载工作台和可视化大屏 |
 
 ## 项目亮点
 
@@ -23,6 +43,15 @@
 - 文档处理：`PyMuPDF`、`pdfplumber`、`unstructured`
 - 前端：`React`、`Vite`、`Ant Design`
 - 部署运维：`Docker`、`Docker Compose`、`Nginx`、`Prometheus`
+
+## 页面与能力总览
+
+- 智能问答工作台：支持多轮会话、上下文追问、答案溯源和反馈打分
+- Agent Trace Studio：展示每轮真实执行路径、输入输出、轮次和状态
+- Ops Cockpit：展示 Agent 流程泳道图、检索召回漏斗、会话趋势
+- Knowledge Library：支持文档状态标签、分块数、索引时间、重建 embeddings、上传进度
+- Search Workbench：可单独验证检索效果和召回片段
+- Agent Catalog：展示 12 个 Agent 的职责、输入与输出
 
 ## 核心能力
 
