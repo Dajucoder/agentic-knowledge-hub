@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState } from "react";
+import { lazy, startTransition, Suspense, useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Avatar,
@@ -13,14 +13,14 @@ import {
   Layout,
   List,
   Progress,
+  Result,
   Row,
   Select,
   Space,
+  Spin,
   Statistic,
   Tabs,
   Tag,
-  Timeline,
-  Tooltip,
   Typography,
   Upload,
   message
@@ -33,14 +33,9 @@ import {
   CloudUploadOutlined,
   DatabaseOutlined,
   FileSearchOutlined,
-  FolderOpenOutlined,
   MessageOutlined,
   RadarChartOutlined,
-  ReloadOutlined,
-  RobotOutlined,
-  SearchOutlined,
   SendOutlined,
-  StarFilled,
   ThunderboltOutlined
 } from "@ant-design/icons";
 import {
@@ -51,16 +46,32 @@ import {
   deleteSession,
   getAgents,
   getDocumentChunks,
+  getHealth,
   getOverview,
   getPolicyOverview,
   getSession,
   listDocuments,
   listSessions,
+  rebuildEmbeddings,
   reindexDocument,
   searchKnowledge,
   submitChatFeedback,
   uploadDocument
 } from "./api";
+import PanelSkeleton from "./components/PanelSkeleton";
+import {
+  formatDateTime,
+  formatScore,
+  resultHistoryFromMessages
+} from "./lib/dashboard";
+
+const AnswerSourcePanel = lazy(() => import("./panels/AnswerSourcePanel"));
+const TraceStudioPanel = lazy(() => import("./panels/TraceStudioPanel"));
+const KnowledgeLibraryPanel = lazy(() => import("./panels/KnowledgeLibraryPanel"));
+const DocumentPreviewPanel = lazy(() => import("./panels/DocumentPreviewPanel"));
+const SearchWorkbenchPanel = lazy(() => import("./panels/SearchWorkbenchPanel"));
+const AgentCatalogPanel = lazy(() => import("./panels/AgentCatalogPanel"));
+const OpsCockpitPanel = lazy(() => import("./panels/OpsCockpitPanel"));
 
 const { Header, Content } = Layout;
 const { Title, Paragraph, Text } = Typography;
@@ -70,7 +81,8 @@ const defaultMessages = [
   {
     role: "assistant",
     content:
-      "你好，我是企业知识中台的多智能体知识助手。你可以直接提问制度流程、产品资料、运营分析，也可以先检索知识片段再发起问答。"
+      "你好，我是企业知识中台的多智能体知识助手。你可以直接提问制度流程、产品资料、运营分析，也可以先检索知识片段再发起问答。",
+    metadata: {}
   }
 ];
 
@@ -84,16 +96,42 @@ const scopeOptions = [
 const agentOrder = [
   "supervisor_agent",
   "understand_agent",
+  "planning_agent",
   "decompose_agent",
   "retrieve_agent",
+  "evidence_review_agent",
+  "query_rewrite_agent",
   "rerank_agent",
   "answer_agent",
+  "critique_agent",
   "validate_agent",
   "follow_up_agent"
 ];
 
-function formatScore(score) {
-  return Number(score || 0).toFixed(2);
+function sleep(timeout) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, timeout);
+  });
+}
+
+async function retry(fn, retries = 2, delay = 900) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) {
+        await sleep(delay * (attempt + 1));
+      }
+    }
+  }
+  throw lastError;
+}
+
+function latestResultFromMessages(messages) {
+  const history = resultHistoryFromMessages(messages);
+  return history[history.length - 1] || null;
 }
 
 export default function App() {
@@ -113,40 +151,79 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState(null);
   const [docChunks, setDocChunks] = useState([]);
   const [activeResult, setActiveResult] = useState(null);
+  const [selectedResultKey, setSelectedResultKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [seeding, setSeeding] = useState(false);
   const [searching, setSearching] = useState(false);
   const [feedbacking, setFeedbacking] = useState(false);
+  const [rebuildingEmbeddings, setRebuildingEmbeddings] = useState(false);
   const [error, setError] = useState("");
+  const [bootStatus, setBootStatus] = useState("loading");
+  const [bootMessage, setBootMessage] = useState("正在连接知识中台服务...");
+  const [resultTab, setResultTab] = useState("sources");
+  const [sideTab, setSideTab] = useState("knowledge");
 
   const deferredMessages = useDeferredValue(messages);
   const deferredSearchResults = useDeferredValue(searchResults);
+  const resultHistory = useMemo(() => resultHistoryFromMessages(messages), [messages]);
 
   useEffect(() => {
     initialize();
   }, []);
 
   async function initialize() {
+    setBootStatus("loading");
+    setBootMessage("正在连接知识中台服务...");
     setError("");
     try {
-      const [overviewData, documentsData] = await Promise.all([
-        refreshOverview(),
-        refreshDocuments(),
-        refreshSessions(),
-        refreshAgents(),
-        refreshPolicy()
+      await retry(() => getHealth(), 3, 800);
+
+      const [overviewData, documentsData, sessionsData, agentsData, policyData] = await Promise.all([
+        retry(() => getOverview(userId), 2, 600),
+        retry(() => listDocuments(), 2, 600),
+        retry(() => listSessions(userId), 2, 600),
+        retry(() => getAgents(), 2, 600),
+        retry(() => getPolicyOverview(), 2, 600)
       ]);
-      if ((overviewData?.knowledge?.total_documents ?? documentsData?.length ?? 0) === 0) {
+
+      startTransition(() => {
+        setOverview(overviewData);
+        setDocuments(documentsData);
+        setSessions(sessionsData);
+        setAgents(agentsData);
+        setPolicy(policyData);
+      });
+
+      const totalDocs = overviewData?.knowledge?.total_documents ?? documentsData.length ?? 0;
+      if (totalDocs === 0) {
+        setBootMessage("知识库为空，正在导入样例知识...");
         await bootstrapSamples();
-        await Promise.all([refreshOverview(), refreshDocuments()]);
+        const [nextOverview, nextDocuments] = await Promise.all([getOverview(userId), listDocuments()]);
+        startTransition(() => {
+          setOverview(nextOverview);
+          setDocuments(nextDocuments);
+        });
       }
-      const session = await createSession(userId, permissionScope, "默认演示会话");
-      setSessionId(session.session_id);
+
+      const initialSession = await createSession(userId, permissionScope, "默认演示会话");
+      setSessionId(initialSession.session_id);
       setMessages(defaultMessages);
+      setActiveResult(null);
+      setSelectedResultKey("");
+      setBootStatus("ready");
       await refreshSessions();
     } catch (err) {
-      setError(err.message);
+      const description = err.message || "初始化失败";
+      const restarting = /fetch|network|refused|html/i.test(description);
+      setBootStatus(restarting ? "restarting" : "error");
+      setBootMessage(
+        restarting
+          ? "后端可能正在重启或网关尚未完全就绪，点击重试即可恢复。"
+          : description
+      );
+      setError(description);
     }
   }
 
@@ -159,11 +236,13 @@ export default function App() {
   async function refreshAgents() {
     const data = await getAgents();
     startTransition(() => setAgents(data));
+    return data;
   }
 
   async function refreshPolicy() {
     const data = await getPolicyOverview();
     startTransition(() => setPolicy(data));
+    return data;
   }
 
   async function refreshDocuments() {
@@ -175,6 +254,16 @@ export default function App() {
   async function refreshSessions() {
     const data = await listSessions(userId);
     startTransition(() => setSessions(data));
+    return data;
+  }
+
+  function syncSessionContext(session) {
+    const normalizedMessages = session.messages?.length ? session.messages : defaultMessages;
+    setMessages(normalizedMessages);
+    setPermissionScope(session.permission_scope || "public");
+    const latest = latestResultFromMessages(normalizedMessages);
+    setActiveResult(latest);
+    setSelectedResultKey(latest?.key || "");
   }
 
   async function openSession(targetSessionId) {
@@ -182,8 +271,7 @@ export default function App() {
     try {
       const session = await getSession(targetSessionId);
       setSessionId(session.session_id);
-      setMessages(session.messages.length ? session.messages : defaultMessages);
-      setPermissionScope(session.permission_scope || "public");
+      syncSessionContext(session);
     } catch (err) {
       setError(err.message);
     }
@@ -196,6 +284,7 @@ export default function App() {
       setSessionId(session.session_id);
       setMessages(defaultMessages);
       setActiveResult(null);
+      setSelectedResultKey("");
       setLastQuestion("");
       await Promise.all([refreshSessions(), refreshOverview()]);
       message.success("已创建新会话");
@@ -210,7 +299,7 @@ export default function App() {
     setLoading(true);
     setError("");
     setLastQuestion(currentQuestion);
-    setMessages((prev) => [...prev, { role: "user", content: currentQuestion }]);
+    setMessages((prev) => [...prev, { role: "user", content: currentQuestion, metadata: {} }]);
     setQuestion("");
     try {
       const result = await askQuestion({
@@ -219,9 +308,15 @@ export default function App() {
         question: currentQuestion,
         permission_scope: permissionScope
       });
-      setActiveResult(result);
-      setMessages((prev) => [...prev, { role: "assistant", content: result.answer }]);
+      const resultKey = `${Date.now()}`;
+      setActiveResult({ ...result, key: resultKey });
+      setSelectedResultKey(resultKey);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: result.answer, metadata: { ...result, key: resultKey } }
+      ]);
       await Promise.all([refreshSessions(), refreshOverview(), refreshPolicy()]);
+      setResultTab("sources");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -267,9 +362,10 @@ export default function App() {
 
   async function handleUploadFile(file) {
     setUploading(true);
+    setUploadProgress(0);
     setError("");
     try {
-      await uploadDocument(file, permissionScope);
+      await uploadDocument(file, permissionScope, setUploadProgress);
       await Promise.all([refreshDocuments(), refreshOverview()]);
       message.success(`${file.name} 已上传并建立索引`);
     } catch (err) {
@@ -277,6 +373,7 @@ export default function App() {
       throw err;
     } finally {
       setUploading(false);
+      setUploadProgress(0);
     }
   }
 
@@ -286,6 +383,7 @@ export default function App() {
     try {
       const chunks = await getDocumentChunks(document.document_id);
       setDocChunks(chunks);
+      setSideTab("preview");
     } catch (err) {
       setError(err.message);
     }
@@ -318,6 +416,20 @@ export default function App() {
     }
   }
 
+  async function handleRebuildEmbeddings() {
+    setRebuildingEmbeddings(true);
+    setError("");
+    try {
+      const result = await rebuildEmbeddings();
+      await Promise.all([refreshDocuments(), refreshOverview()]);
+      message.success(`已重建 ${result.refreshed_embeddings || 0} 个片段的 embeddings`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRebuildingEmbeddings(false);
+    }
+  }
+
   async function handleDeleteSession(sessionToDelete) {
     setError("");
     try {
@@ -327,6 +439,7 @@ export default function App() {
         setSessionId(newSession.session_id);
         setMessages(defaultMessages);
         setActiveResult(null);
+        setSelectedResultKey("");
       }
       await Promise.all([refreshSessions(), refreshOverview()]);
       message.success("会话已删除");
@@ -353,15 +466,20 @@ export default function App() {
     }
   }
 
+  function selectResult(result) {
+    setActiveResult(result);
+    setSelectedResultKey(result.key);
+  }
+
   const heroMetrics = [
     {
       title: "知识文档",
-      value: overview?.knowledge.total_documents ?? 0,
+      value: overview?.knowledge?.total_documents ?? 0,
       prefix: <DatabaseOutlined />
     },
     {
       title: "知识片段",
-      value: overview?.knowledge.total_chunks ?? 0,
+      value: overview?.knowledge?.total_chunks ?? 0,
       prefix: <FileSearchOutlined />
     },
     {
@@ -397,6 +515,109 @@ export default function App() {
     }
   };
 
+  const resultTabItems = [
+    { key: "sources", label: "答案溯源" },
+    { key: "trace", label: "Agent Trace" }
+  ];
+  const sideTabItems = [
+    { key: "knowledge", label: "知识库" },
+    { key: "preview", label: "文档预览" },
+    { key: "search", label: "检索实验" },
+    { key: "agents", label: "Agent 架构" }
+  ];
+
+  const resultPanel = {
+    sources: (
+      <AnswerSourcePanel
+        activeResult={activeResult}
+        feedbacking={feedbacking}
+        onFeedback={handleFeedback}
+        onAsk={handleAsk}
+        resultHistory={resultHistory}
+        selectedResultKey={selectedResultKey}
+        onSelectResult={selectResult}
+      />
+    ),
+    trace: (
+      <TraceStudioPanel
+        activeResult={activeResult}
+        resultHistory={resultHistory}
+        selectedResultKey={selectedResultKey}
+        onSelectResult={selectResult}
+      />
+    )
+  }[resultTab];
+
+  const sidePanel = {
+    knowledge: (
+      <KnowledgeLibraryPanel
+        documents={documents}
+        onOpenDocument={handleOpenDocument}
+        onReindexDocument={handleReindexDocument}
+        onDeleteDocument={handleDeleteDocument}
+        onRebuildEmbeddings={handleRebuildEmbeddings}
+        rebuildingEmbeddings={rebuildingEmbeddings}
+        uploading={uploading}
+        uploadProgress={uploadProgress}
+      />
+    ),
+    preview: <DocumentPreviewPanel activeDoc={activeDoc} docChunks={docChunks} />,
+    search: (
+      <SearchWorkbenchPanel
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        searching={searching}
+        onSearch={handleSearchKnowledge}
+        results={deferredSearchResults}
+      />
+    ),
+    agents: <AgentCatalogPanel agents={agents} />
+  }[sideTab];
+
+  if (bootStatus !== "ready") {
+    return (
+      <ConfigProvider
+        theme={{
+          token: {
+            colorPrimary: "#135847",
+            colorInfo: "#135847",
+            borderRadius: 22,
+            fontFamily: "'Noto Sans SC', 'PingFang SC', sans-serif"
+          }
+        }}
+      >
+        <Layout className="app-shell">
+          <Content className="boot-content">
+            <Card bordered={false} className="hero-card boot-card">
+              <Result
+                status={bootStatus === "error" ? "error" : "info"}
+                title={
+                  bootStatus === "loading"
+                    ? "系统正在初始化"
+                    : bootStatus === "restarting"
+                      ? "后端重启中"
+                      : "初始化失败"
+                }
+                subTitle={bootMessage}
+                icon={bootStatus === "loading" ? <Spin size="large" /> : undefined}
+                extra={
+                  <Space wrap>
+                    <Button type="primary" onClick={initialize}>
+                      重新尝试
+                    </Button>
+                    <Button onClick={handleBootstrapSamples} loading={seeding}>
+                      导入样例知识
+                    </Button>
+                  </Space>
+                }
+              />
+            </Card>
+          </Content>
+        </Layout>
+      </ConfigProvider>
+    );
+  }
+
   return (
     <ConfigProvider
       theme={{
@@ -419,7 +640,7 @@ export default function App() {
             <Row gutter={[24, 24]} align="middle">
               <Col xs={24} xl={14}>
                 <Space direction="vertical" size={16}>
-                  <Badge count="Supervisor + LangGraph + Feedback RL" color="#102f2b" />
+                  <Badge count="Supervisor + LangGraph + Reflective Loop" color="#102f2b" />
                   <Title level={1} className="hero-title">
                     企业知识中台问答系统
                   </Title>
@@ -465,12 +686,21 @@ export default function App() {
 
         <Content className="main-content">
           {error ? (
+            <Alert className="top-alert" type="error" showIcon message="系统提示" description={error} />
+          ) : null}
+
+          {!documents.length ? (
             <Alert
               className="top-alert"
-              type="error"
+              type="info"
               showIcon
-              message="系统提示"
-              description={error}
+              message="知识库暂时为空"
+              description="你可以先导入样例知识，或上传制度 / 产品 / 报表类文档，系统会自动建立索引。"
+              action={
+                <Button size="small" onClick={handleBootstrapSamples} loading={seeding}>
+                  导入样例
+                </Button>
+              }
             />
           ) : null}
 
@@ -480,7 +710,7 @@ export default function App() {
                 <div className="section-head">
                   <div>
                     <Text type="secondary">Workflow Topology</Text>
-                    <Title level={3}>总控驱动的多 Agent 执行图</Title>
+                    <Title level={3}>闭环驱动的多 Agent 执行图</Title>
                   </div>
                   <Space wrap>
                     <Tag color="green">Supervisor Orchestrated</Tag>
@@ -488,7 +718,8 @@ export default function App() {
                   </Space>
                 </div>
                 <Paragraph className="compact-copy">
-                  当前链路会先由总控 Agent 综合用户问题、历史上下文和反馈策略，再决定是否拆解、是否重排，以及最终执行路径。
+                  当前链路不仅包含规划、检索、生成和校验，还增加了证据反思、查询重写和答案审稿环路，
+                  每轮对话都会记录真实的闭环执行轨迹。
                 </Paragraph>
                 <div className="topology-flow">
                   {topologyAgents.map((agent, index) => (
@@ -510,6 +741,10 @@ export default function App() {
                   <div className="legend-card">
                     <Text type="secondary">最近问答路径</Text>
                     <Text strong>{activeResult?.route || "尚未执行"}</Text>
+                  </div>
+                  <div className="legend-card">
+                    <Text type="secondary">最近执行时间</Text>
+                    <Text strong>{formatDateTime(sessions?.[0]?.updated_at)}</Text>
                   </div>
                 </div>
               </Card>
@@ -597,6 +832,10 @@ export default function App() {
             </Col>
           </Row>
 
+          <Suspense fallback={<PanelSkeleton />}>
+            <OpsCockpitPanel activeResult={activeResult} sessions={sessions} overview={overview} />
+          </Suspense>
+
           <Row gutter={[22, 22]}>
             <Col xs={24} xl={6}>
               <Space direction="vertical" size={22} className="column-stack">
@@ -632,7 +871,7 @@ export default function App() {
                           <List.Item.Meta
                             avatar={<Avatar icon={<MessageOutlined />} className="avatar-glow" />}
                             title={session.title}
-                            description={`${session.permission_scope} · ${session.message_count} 条消息`}
+                            description={`${session.permission_scope} · ${session.message_count} 条消息 · ${formatDateTime(session.updated_at)}`}
                           />
                         </List.Item>
                       )}
@@ -707,10 +946,21 @@ export default function App() {
 
                   <div className="message-board">
                     {deferredMessages.map((item, index) => (
-                      <div key={`${item.role}-${index}`} className={`message-bubble ${item.role}`}>
+                      <button
+                        key={`${item.role}-${index}`}
+                        type="button"
+                        className={`message-bubble ${item.role} ${item.metadata?.agent_trace?.length ? "is-clickable" : ""}`}
+                        onClick={() => {
+                          if (item.metadata?.agent_trace?.length) {
+                            setActiveResult(item.metadata);
+                            setSelectedResultKey(item.metadata.key || `${item.created_at || index}`);
+                            setResultTab("trace");
+                          }
+                        }}
+                      >
                         <div className="message-role">{item.role === "assistant" ? "AI" : "你"}</div>
                         <div className="message-content">{item.content}</div>
-                      </div>
+                      </button>
                     ))}
                   </div>
 
@@ -740,269 +990,16 @@ export default function App() {
                 </Card>
 
                 <Card bordered={false} className="glass-card">
-                  <Tabs
-                    defaultActiveKey="trace"
-                    items={[
-                      {
-                        key: "trace",
-                        label: "答案溯源",
-                        children: activeResult ? (
-                          <Space direction="vertical" size={18} className="full-width">
-                            <Space wrap>
-                              <Tag color="green">route {activeResult.route}</Tag>
-                              <Tag color="blue">confidence {formatScore(activeResult.confidence)}</Tag>
-                              <Tag color="gold">history {activeResult.used_history}</Tag>
-                              <Tag color={activeResult.cache_hit ? "purple" : "default"}>
-                                cache {activeResult.cache_hit ? "hit" : "miss"}
-                              </Tag>
-                            </Space>
-                            {activeResult.warning ? (
-                              <Alert type="warning" showIcon message={activeResult.warning} />
-                            ) : null}
-                            <div className="feedback-strip">
-                              <Text strong>这次回答质量如何？</Text>
-                              <Space>
-                                <Button loading={feedbacking} onClick={() => handleFeedback(5)}>
-                                  <StarFilled /> 很好
-                                </Button>
-                                <Button loading={feedbacking} onClick={() => handleFeedback(2)}>
-                                  需要优化
-                                </Button>
-                              </Space>
-                            </div>
-                            <List
-                              dataSource={activeResult.citations || []}
-                              locale={{
-                                emptyText: <Empty description="暂无引用片段" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                              }}
-                              renderItem={(citation) => (
-                                <List.Item className="citation-item">
-                                  <List.Item.Meta
-                                    title={
-                                      <Space wrap>
-                                        <Text strong>{citation.document_name}</Text>
-                                        <Tag>{citation.source_type}</Tag>
-                                        <Tag color="cyan">score {formatScore(citation.score)}</Tag>
-                                      </Space>
-                                    }
-                                    description={citation.content}
-                                  />
-                                </List.Item>
-                              )}
-                            />
-                            <Space wrap>
-                              {(activeResult.follow_up_questions || []).map((item) => (
-                                <Button key={item} className="prompt-pill" onClick={() => handleAsk(item)}>
-                                  {item}
-                                </Button>
-                              ))}
-                            </Space>
-                          </Space>
-                        ) : (
-                          <Empty description="提问后这里会展示引用片段、警告和推荐追问" />
-                        )
-                      },
-                      {
-                        key: "agents",
-                        label: "Agent Trace",
-                        children: activeResult?.agent_trace?.length ? (
-                          <Timeline
-                            items={activeResult.agent_trace.map((item) => ({
-                              color: item.agent === "supervisor_agent" ? "green" : "blue",
-                              children: (
-                                <div className="trace-node">
-                                  <Text strong>{item.label}</Text>
-                                  <Paragraph>{item.summary}</Paragraph>
-                                </div>
-                              )
-                            }))}
-                          />
-                        ) : (
-                          <Empty description="发起一次问答后，可看到真实的多 Agent 执行轨迹" />
-                        )
-                      }
-                    ]}
-                  />
+                  <Tabs activeKey={resultTab} onChange={setResultTab} items={resultTabItems} destroyInactiveTabPane />
+                  <Suspense fallback={<PanelSkeleton />}>{resultPanel}</Suspense>
                 </Card>
               </Space>
             </Col>
 
             <Col xs={24} xl={8}>
               <Card bordered={false} className="glass-card">
-                <Tabs
-                  defaultActiveKey="knowledge"
-                  items={[
-                    {
-                      key: "knowledge",
-                      label: "知识库",
-                      children: (
-                        <Space direction="vertical" size={16} className="full-width">
-                          <div className="section-head">
-                            <div>
-                              <Text type="secondary">文档管理</Text>
-                              <Title level={4}>知识资产</Title>
-                            </div>
-                            <Tag color="green">{documents.length} docs</Tag>
-                          </div>
-                          <List
-                            dataSource={documents}
-                            locale={{
-                              emptyText: <Empty description="先上传文档或导入样例知识" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                            }}
-                            renderItem={(document) => (
-                              <List.Item
-                                className="document-item"
-                                actions={[
-                                  <Tooltip title="预览" key="preview">
-                                    <Button
-                                      type="text"
-                                      icon={<FolderOpenOutlined />}
-                                      onClick={() => handleOpenDocument(document)}
-                                    />
-                                  </Tooltip>,
-                                  <Tooltip title="重建索引" key="reindex">
-                                    <Button
-                                      type="text"
-                                      icon={<ReloadOutlined />}
-                                      onClick={() => handleReindexDocument(document.document_id)}
-                                    />
-                                  </Tooltip>,
-                                  <Tooltip title="删除" key="delete">
-                                    <Button danger type="text" onClick={() => handleDeleteDocument(document.document_id)}>
-                                      删除
-                                    </Button>
-                                  </Tooltip>
-                                ]}
-                              >
-                                <List.Item.Meta
-                                  avatar={<Avatar icon={<DatabaseOutlined />} className="avatar-warm" />}
-                                  title={
-                                    <Space wrap>
-                                      <Text strong>{document.filename}</Text>
-                                      <Tag>{document.permission_scope}</Tag>
-                                      <Tag color="gold">{document.content_type}</Tag>
-                                    </Space>
-                                  }
-                                  description={`${document.chunk_count} chunks · ${document.summary || "暂无摘要"}`}
-                                />
-                              </List.Item>
-                            )}
-                          />
-                        </Space>
-                      )
-                    },
-                    {
-                      key: "preview",
-                      label: "文档预览",
-                      children: activeDoc ? (
-                        <Space direction="vertical" size={16} className="full-width">
-                          <Card bordered={false} className="inner-soft-card">
-                            <Space direction="vertical" size={8}>
-                              <Title level={5}>{activeDoc.filename}</Title>
-                              <Space wrap>
-                                <Tag>{activeDoc.permission_scope}</Tag>
-                                <Tag color="blue">{activeDoc.chunk_count} chunks</Tag>
-                              </Space>
-                            </Space>
-                          </Card>
-                          <List
-                            dataSource={docChunks.slice(0, 12)}
-                            locale={{
-                              emptyText: <Empty description="当前文档暂无片段预览" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                            }}
-                            renderItem={(chunk) => (
-                              <List.Item className="chunk-item">
-                                <List.Item.Meta
-                                  title={
-                                    <Space wrap>
-                                      <Text strong>{chunk.source_type}</Text>
-                                      <Tag>{chunk.page ? `第 ${chunk.page} 页` : "结构化片段"}</Tag>
-                                    </Space>
-                                  }
-                                  description={chunk.content}
-                                />
-                              </List.Item>
-                            )}
-                          />
-                        </Space>
-                      ) : (
-                        <Empty description="先在知识库里点击文档，再来这里查看片段预览" />
-                      )
-                    },
-                    {
-                      key: "search",
-                      label: "检索实验",
-                      children: (
-                        <Space direction="vertical" size={16} className="full-width">
-                          <Input
-                            value={searchQuery}
-                            onChange={(event) => setSearchQuery(event.target.value)}
-                            placeholder="先直接检索知识库，再决定要不要发起问答"
-                            suffix={
-                              <Button type="text" icon={<SearchOutlined />} loading={searching} onClick={handleSearchKnowledge} />
-                            }
-                          />
-                          <List
-                            dataSource={deferredSearchResults}
-                            locale={{
-                              emptyText: <Empty description="输入问题后可先观察召回片段" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                            }}
-                            renderItem={(result) => (
-                              <List.Item className="search-item">
-                                <List.Item.Meta
-                                  title={
-                                    <Space wrap>
-                                      <Text strong>{result.document_name}</Text>
-                                      <Tag>{result.permission_scope}</Tag>
-                                      <Tag color="cyan">{formatScore(result.score)}</Tag>
-                                    </Space>
-                                  }
-                                  description={result.content}
-                                />
-                              </List.Item>
-                            )}
-                          />
-                        </Space>
-                      )
-                    },
-                    {
-                      key: "agents",
-                      label: "Agent 架构",
-                      children: (
-                        <List
-                          dataSource={agents}
-                          locale={{ emptyText: <Empty description="暂无 Agent 元数据" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
-                          renderItem={(agent) => (
-                            <List.Item className="agent-item">
-                              <List.Item.Meta
-                                avatar={
-                                  <Avatar
-                                    icon={agent.key === "supervisor_agent" ? <RobotOutlined /> : <BranchesOutlined />}
-                                    className={agent.key === "supervisor_agent" ? "avatar-emerald" : "avatar-glow"}
-                                  />
-                                }
-                                title={
-                                  <Space wrap>
-                                    <Text strong>{agent.name}</Text>
-                                    {agent.key === "supervisor_agent" ? <Tag color="green">总控</Tag> : null}
-                                  </Space>
-                                }
-                                description={
-                                  <Space direction="vertical" size={4}>
-                                    <Text>{agent.responsibility}</Text>
-                                    <Text type="secondary">
-                                      输入: {agent.inputs.join(", ")} | 输出: {agent.outputs.join(", ")}
-                                    </Text>
-                                  </Space>
-                                }
-                              />
-                            </List.Item>
-                          )}
-                        />
-                      )
-                    }
-                  ]}
-                />
+                <Tabs activeKey={sideTab} onChange={setSideTab} items={sideTabItems} destroyInactiveTabPane />
+                <Suspense fallback={<PanelSkeleton />}>{sidePanel}</Suspense>
               </Card>
             </Col>
           </Row>

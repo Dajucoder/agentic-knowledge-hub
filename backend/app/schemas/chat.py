@@ -11,6 +11,7 @@ from app.schemas.policy import AgentTrace
 class Message(BaseModel):
     role: Literal["system", "user", "assistant"]
     content: str = Field(..., min_length=1)
+    metadata: dict = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 

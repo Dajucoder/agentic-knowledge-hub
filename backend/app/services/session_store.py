@@ -85,9 +85,9 @@ class SessionStore:
             return self._sessions[session_id]
         return self.create_session(user_id)
 
-    def append(self, session_id: str, role: str, content: str) -> None:
+    def append(self, session_id: str, role: str, content: str, metadata: dict | None = None) -> None:
         record = self._sessions[session_id]
-        record.messages.append(Message(role=role, content=content))
+        record.messages.append(Message(role=role, content=content, metadata=metadata or {}))
         record.updated_at = datetime.utcnow()
         if record.title == "新会话" and role == "user":
             record.title = content[:24]

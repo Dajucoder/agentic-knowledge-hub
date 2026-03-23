@@ -211,7 +211,7 @@ def chat(payload: ChatRequest, settings: Settings = Depends(get_settings)) -> Ch
     session_store.append(session.session_id, "user", payload.question)
     cached = cache_service.get(cache_key)
     if cached is not None:
-        session_store.append(session.session_id, "assistant", cached["answer"])
+        session_store.append(session.session_id, "assistant", cached["answer"], metadata=cached)
         cached.pop("cache_hit", None)
         return ChatResponse(**cached, cache_hit=True)
 
@@ -221,7 +221,6 @@ def chat(payload: ChatRequest, settings: Settings = Depends(get_settings)) -> Ch
         history=[message.model_dump() for message in session.messages[-settings.max_history_messages :]],
     )
     answer = state.get("answer", "未能生成答案。")
-    session_store.append(session.session_id, "assistant", answer)
 
     response = ChatResponse(
         session_id=session.session_id,
@@ -233,6 +232,12 @@ def chat(payload: ChatRequest, settings: Settings = Depends(get_settings)) -> Ch
         warning=state.get("warning", ""),
         follow_up_questions=state.get("follow_up_questions", []),
         agent_trace=state.get("agent_trace", []),
+    )
+    session_store.append(
+        session.session_id,
+        "assistant",
+        answer,
+        metadata=response.model_dump(mode="json"),
     )
     cache_service.set(cache_key, response.model_dump(mode="json"))
     return response

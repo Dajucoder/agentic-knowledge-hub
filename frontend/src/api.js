@@ -1,20 +1,32 @@
 const API_BASE = import.meta.env.VITE_API_BASE || "";
 
-async function request(path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, options);
+function buildUrl(path) {
+  return `${API_BASE}${path}`;
+}
+
+async function parseJsonResponse(response) {
   const contentType = response.headers.get("content-type") || "";
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || "Request failed");
-  }
   if (!contentType.includes("application/json")) {
     const text = await response.text();
     if (text.trim().startsWith("<!doctype") || text.trim().startsWith("<html")) {
       throw new Error("前端接口请求到了 HTML 页面，请检查 /api 代理或网关配置。");
     }
-    throw new Error("接口未返回 JSON 数据。");
+    throw new Error(text || "接口未返回 JSON 数据。");
   }
   return response.json();
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(buildUrl(path), options);
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || "Request failed");
+  }
+  return parseJsonResponse(response);
+}
+
+export async function getHealth() {
+  return request("/api/v1/health");
 }
 
 export async function getOverview(userId) {
@@ -77,18 +89,53 @@ export async function getDocumentChunks(documentId) {
   return request(`/api/v1/knowledge/documents/${documentId}/chunks`);
 }
 
-export async function uploadDocument(file, permissionScope) {
+export async function uploadDocument(file, permissionScope, onProgress) {
   const form = new FormData();
   form.append("file", file);
   const query = new URLSearchParams({ permission_scope: permissionScope }).toString();
-  return request(`/api/v1/knowledge/upload?${query}`, {
-    method: "POST",
-    body: form
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", buildUrl(`/api/v1/knowledge/upload?${query}`), true);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && typeof onProgress === "function") {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = async () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(xhr.responseText || "Upload failed"));
+        return;
+      }
+      try {
+        const contentType = xhr.getResponseHeader("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          const text = xhr.responseText || "";
+          if (text.trim().startsWith("<!doctype") || text.trim().startsWith("<html")) {
+            reject(new Error("上传接口返回了 HTML 页面，请检查 /api 代理。"));
+            return;
+          }
+          reject(new Error(text || "上传接口未返回 JSON"));
+          return;
+        }
+        resolve(JSON.parse(xhr.responseText));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    xhr.onerror = () => reject(new Error("上传请求失败"));
+    xhr.send(form);
   });
 }
 
 export async function bootstrapSamples() {
   return request("/api/v1/knowledge/bootstrap-samples", {
+    method: "POST"
+  });
+}
+
+export async function rebuildEmbeddings() {
+  return request("/api/v1/knowledge/rebuild-embeddings", {
     method: "POST"
   });
 }

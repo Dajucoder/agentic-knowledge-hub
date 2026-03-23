@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -10,6 +11,12 @@ class AgentTrace(BaseModel):
     label: str
     summary: str
     status: str = "completed"
+    lane: str = "reasoning"
+    iteration: int = 1
+    inputs: list[str] = Field(default_factory=list)
+    outputs: list[str] = Field(default_factory=list)
+    details: list[str] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatFeedbackRequest(BaseModel):

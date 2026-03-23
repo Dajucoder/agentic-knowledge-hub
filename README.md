@@ -2,9 +2,14 @@
 
 面向企业内部制度文档、产品资料、运营报表、图片类说明文档等多源异构数据，构建一套基于 `Qwen + LangChain/LangGraph + Milvus` 的企业知识问答系统。系统融合 `RAG` 检索增强生成、多智能体协同、多模态文档解析、混合检索、可解释溯源与权限隔离能力，支持从文档接入、知识构建、检索问答到前端交互、监控部署的完整工程链路。
 
+当前仓库版本建议按以下方式理解：
+
+- `v1.0.0`：旧版稳定基线，用于回退与 release 维护
+- `v1.1.0`：当前增强版，包含闭环多 Agent、前端懒加载工作台和可视化大屏
+
 ## 项目亮点
 
-- `多智能体协同`：基于 `LangGraph` 构建 `Supervisor -> Understand -> Decompose -> Retrieve -> Rerank -> Answer -> Validate -> Follow-up` 的可编排工作流。
+- `多智能体协同`：基于 `LangGraph` 构建 `Supervisor -> Understand -> Planning -> Decompose -> Retrieve -> Evidence Review -> Query Rewrite -> Rerank -> Answer -> Critique -> Validate -> Follow-up` 的闭环工作流。
 - `多模态知识处理`：支持 `PDF / 扫描件 / Markdown / 图片 / 表格类文本` 的统一解析与索引，覆盖图文混排和扫描文档场景。
 - `混合检索优化`：结合 `Embedding + BM25 + Rerank + Milvus`，同时提升语义召回、关键词召回和最终上下文相关性。
 - `可解释问答`：回答附带引用片段、来源文档、执行路由、Agent Trace 与置信提示。
@@ -36,18 +41,22 @@
 
 ## 当前 Agent 架构
 
-系统当前内置 `8` 个 Agent：
+系统当前内置 `12` 个 Agent：
 
 1. `supervisor_agent`
 2. `understand_agent`
-3. `decompose_agent`
-4. `retrieve_agent`
-5. `rerank_agent`
-6. `answer_agent`
-7. `validate_agent`
-8. `follow_up_agent`
+3. `planning_agent`
+4. `decompose_agent`
+5. `retrieve_agent`
+6. `evidence_review_agent`
+7. `query_rewrite_agent`
+8. `rerank_agent`
+9. `answer_agent`
+10. `critique_agent`
+11. `validate_agent`
+12. `follow_up_agent`
 
-其中 `supervisor_agent` 负责总控路由，结合用户问题、历史上下文和反馈统计信息决定后续执行策略。
+其中 `supervisor_agent` 负责总控路由，`planning_agent` 负责任务规划，`evidence_review_agent + query_rewrite_agent + critique_agent` 共同构成检索反思与答案修订环路。
 
 ## 项目结构
 
@@ -92,13 +101,17 @@
 2. `SessionStore` 读取会话上下文
 3. `Supervisor Agent` 选择执行策略
 4. `Understand Agent` 识别问题类型与意图
-5. `Decompose Agent` 对复杂问题拆解子任务
-6. `Retrieve Agent` 执行 `Milvus + BM25` 混合检索
-7. `Rerank Agent` 对候选片段重排
-8. `Answer Agent` 基于检索上下文生成答案
-9. `Validate Agent` 输出置信度与风险提示
-10. `Follow-up Agent` 生成推荐追问
-11. 前端展示答案、引用、Trace、策略信息
+5. `Planning Agent` 生成执行计划和成功标准
+6. `Decompose Agent` 对复杂问题拆解子任务
+7. `Retrieve Agent` 执行 `Milvus + BM25` 混合检索
+8. `Evidence Review Agent` 评估证据充分性
+9. `Query Rewrite Agent` 在证据不足时改写查询进入下一轮检索
+10. `Rerank Agent` 对候选片段重排
+11. `Answer Agent` 基于检索上下文生成答案
+12. `Critique Agent` 审稿并决定是否继续修订
+13. `Validate Agent` 输出置信度与风险提示
+14. `Follow-up Agent` 生成推荐追问
+15. 前端展示答案、引用、Trace、策略信息
 
 ### 数据流
 

@@ -12,6 +12,9 @@ class LLMService:
         self.settings = get_settings()
         self.remote_enabled = True
 
+    def _json_text(self, value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
     def _build_client(self):
         if not self.settings.openai_api_key or not self.remote_enabled:
             return None
@@ -148,7 +151,7 @@ class LLMService:
                 )
                 + "\n\n"
                 + f"用户问题：{question}\n\n"
-                + f"反馈偏好：{json.dumps(feedback_summary, ensure_ascii=False)}\n\n"
+                + f"反馈偏好：{self._json_text(feedback_summary)}\n\n"
                 + "请只输出 JSON。"
             ),
             temperature=0,
@@ -229,14 +232,162 @@ class LLMService:
             return [item.strip(" ，。；;") for item in question.split("并") if item.strip()][:4]
         return [question]
 
+    def plan_execution(
+        self,
+        question: str,
+        route: str,
+        history: list[dict] | None = None,
+    ) -> dict[str, Any]:
+        history = history or []
+        raw = self._invoke_chat(
+            system_prompt=(
+                "你是规划 Agent。请为企业知识问答生成简洁的执行计划。"
+                "必须输出 JSON，格式为 {\"steps\": [\"...\"], \"success_criteria\": [\"...\"], \"focus\": \"...\"}。"
+            ),
+            user_prompt=(
+                f"问题类型：{route}\n"
+                f"历史对话：{self._json_text(history[-self.settings.max_history_messages :])}\n"
+                f"问题：{question}\n"
+                "请只输出 JSON。"
+            ),
+            temperature=0,
+        )
+        payload = self._parse_json(raw)
+        if payload:
+            steps = [str(item).strip() for item in payload.get("steps", []) if str(item).strip()]
+            criteria = [
+                str(item).strip() for item in payload.get("success_criteria", []) if str(item).strip()
+            ]
+            return {
+                "steps": steps[:4] or self._fallback_plan(question, route)["steps"],
+                "success_criteria": criteria[:3] or self._fallback_plan(question, route)["success_criteria"],
+                "focus": str(payload.get("focus") or self._fallback_plan(question, route)["focus"]),
+            }
+        return self._fallback_plan(question, route)
+
+    def _fallback_plan(self, question: str, route: str) -> dict[str, Any]:
+        route_focus = {
+            "comparison": "优先对比差异点、适用场景和风险。",
+            "workflow": "优先抽取步骤、条件和审批链。",
+            "summary": "优先压缩核心结论、指标和风险提示。",
+            "retrieval": "优先命中制度条款、编号和关键定义。",
+        }.get(route, "优先定位高相关知识并保留来源。")
+        return {
+            "steps": [
+                "识别问题意图与约束",
+                "检索高相关知识片段",
+                "校验证据充分性并决定是否补检索",
+                "基于证据生成结构化答案",
+            ],
+            "success_criteria": [
+                "回答必须引用真实知识片段",
+                "回答结构与问题类型匹配",
+                "必要时提示证据不足",
+            ],
+            "focus": route_focus + f" 原问题：{question[:80]}",
+        }
+
+    def assess_retrieval(
+        self,
+        question: str,
+        route: str,
+        retrieved: list[dict],
+        previous_queries: list[str],
+        retrieval_round: int,
+    ) -> dict[str, Any]:
+        if not retrieved:
+            return {
+                "sufficient": False,
+                "rewrite_query": True,
+                "missing_aspects": ["未检索到有效证据"],
+                "rationale": "当前无检索结果，需要改写查询。",
+            }
+        raw = self._invoke_chat(
+            system_prompt=(
+                "你是证据评估 Agent。请判断当前召回证据是否足以回答问题，"
+                "以及是否需要改写查询继续检索。必须输出 JSON，格式为 "
+                "{\"sufficient\": true/false, \"rewrite_query\": true/false, "
+                "\"missing_aspects\": [\"...\"], \"rationale\": \"...\"}。"
+            ),
+            user_prompt=(
+                f"问题类型：{route}\n"
+                f"当前问题：{question}\n"
+                f"历史查询：{self._json_text(previous_queries)}\n"
+                f"检索轮次：{retrieval_round}\n"
+                f"候选片段：{self._json_text([item.get('content', '')[:180] for item in retrieved[:5]])}\n"
+                "请只输出 JSON。"
+            ),
+            temperature=0,
+        )
+        payload = self._parse_json(raw)
+        if payload:
+            gaps = [
+                str(item).strip() for item in payload.get("missing_aspects", []) if str(item).strip()
+            ]
+            return {
+                "sufficient": bool(payload.get("sufficient", False)),
+                "rewrite_query": bool(payload.get("rewrite_query", False)),
+                "missing_aspects": gaps[:3],
+                "rationale": str(payload.get("rationale") or ""),
+            }
+        best_score = float(retrieved[0].get("score", 0.0))
+        has_enough = len(retrieved) >= 2 and best_score >= 0.45
+        return {
+            "sufficient": has_enough,
+            "rewrite_query": not has_enough and retrieval_round < 2,
+            "missing_aspects": [] if has_enough else ["需要更精确的关键词或制度条款"],
+            "rationale": "fallback-evidence-check",
+        }
+
+    def rewrite_queries(
+        self,
+        question: str,
+        route: str,
+        missing_aspects: list[str],
+        previous_queries: list[str],
+    ) -> list[str]:
+        raw = self._invoke_chat(
+            system_prompt=(
+                "你是查询重写 Agent。请根据原问题、缺失信息和历史查询，"
+                "重写 1 到 3 个更适合检索的查询。必须输出 JSON，格式为 "
+                "{\"queries\": [\"...\"]}。"
+            ),
+            user_prompt=(
+                f"问题类型：{route}\n"
+                f"原问题：{question}\n"
+                f"缺失信息：{self._json_text(missing_aspects)}\n"
+                f"历史查询：{self._json_text(previous_queries)}\n"
+                "请只输出 JSON。"
+            ),
+            temperature=0,
+        )
+        payload = self._parse_json(raw)
+        if payload and isinstance(payload.get("queries"), list):
+            queries = [str(item).strip() for item in payload["queries"] if str(item).strip()]
+            if queries:
+                return queries[:3]
+
+        fallback_queries = [question]
+        if missing_aspects:
+            fallback_queries.extend(
+                f"{question}，重点关注{aspect}" for aspect in missing_aspects[:2]
+            )
+        deduplicated: list[str] = []
+        for query in fallback_queries:
+            if query not in previous_queries and query not in deduplicated:
+                deduplicated.append(query)
+        return deduplicated[:3] or [question]
+
     def answer(
         self,
         question: str,
         context_blocks: Iterable[str],
         history: list[dict] | None = None,
         route: str = "general",
+        plan: list[str] | None = None,
     ) -> str:
         history = history or []
+        plan = plan or []
         context = "\n\n".join(context_blocks)
         if not context.strip():
             return "当前知识库中没有检索到足够依据，建议补充文档后再提问。"
@@ -252,7 +403,8 @@ class LLMService:
                     for item in history[-self.settings.max_history_messages :]
                 )
                 + "\n\n"
-                + f"问题类型：{route}\n问题：{question}\n\n知识片段：\n{context}\n\n"
+                + f"问题类型：{route}\n问题：{question}\n"
+                + f"执行计划：{self._json_text(plan)}\n\n知识片段：\n{context}\n\n"
                 "请基于知识片段生成最终回答，不要虚构。"
             ),
             temperature=self.settings.answer_temperature,
@@ -281,7 +433,7 @@ class LLMService:
             ),
             user_prompt=(
                 f"原问题：{question}\n"
-                f"引用文档：{json.dumps([item.get('document_name') for item in citations[:4]], ensure_ascii=False)}\n"
+                f"引用文档：{self._json_text([item.get('document_name') for item in citations[:4]])}\n"
                 "请只输出 JSON。"
             ),
             temperature=0.2,
@@ -366,6 +518,61 @@ class LLMService:
         ranked.extend(item for idx, item in enumerate(candidates) if idx not in seen)
         return ranked
 
+    def critique_answer(
+        self,
+        question: str,
+        route: str,
+        answer: str,
+        citations: list[dict],
+        critique_round: int,
+    ) -> dict[str, Any]:
+        if not citations:
+            return {
+                "action": "retrieve_more",
+                "focus": ["补充证据后再生成答案"],
+                "reasoning": "无证据支撑当前答案。",
+            }
+        raw = self._invoke_chat(
+            system_prompt=(
+                "你是答案审稿 Agent。请判断当前答案是否还需要补检索或润色重写。"
+                "必须输出 JSON，格式为 {\"action\": \"approve|revise_answer|retrieve_more\", "
+                "\"focus\": [\"...\"], \"reasoning\": \"...\"}。"
+            ),
+            user_prompt=(
+                f"问题类型：{route}\n"
+                f"问题：{question}\n"
+                f"答案：{answer}\n"
+                f"审稿轮次：{critique_round}\n"
+                f"证据片段：{self._json_text([item.get('content', '')[:200] for item in citations[:4]])}\n"
+                "请只输出 JSON。"
+            ),
+            temperature=0,
+        )
+        payload = self._parse_json(raw)
+        if payload:
+            action = str(payload.get("action") or "approve")
+            if action not in {"approve", "revise_answer", "retrieve_more"}:
+                action = "approve"
+            focus = [str(item).strip() for item in payload.get("focus", []) if str(item).strip()]
+            return {
+                "action": action,
+                "focus": focus[:3],
+                "reasoning": str(payload.get("reasoning") or ""),
+            }
+        if critique_round == 0 and len(citations) < 2:
+            return {
+                "action": "retrieve_more",
+                "focus": ["证据覆盖面偏窄"],
+                "reasoning": "fallback-critique",
+            }
+        if len(answer) < 80:
+            return {
+                "action": "revise_answer",
+                "focus": ["补充结构化结论和依据"],
+                "reasoning": "fallback-critique",
+            }
+        return {"action": "approve", "focus": [], "reasoning": "fallback-critique"}
+
     def validate_answer(self, question: str, answer: str, citations: list[dict]) -> dict[str, Any]:
         if not citations:
             return {"confidence": 0.15, "warning": "未检索到可引用的知识片段，回答可信度较低。"}
@@ -376,7 +583,7 @@ class LLMService:
             ),
             user_prompt=(
                 f"问题：{question}\n\n答案：{answer}\n\n"
-                f"引用片段：{json.dumps([item.get('content', '')[:220] for item in citations[:4]], ensure_ascii=False)}\n\n"
+                f"引用片段：{self._json_text([item.get('content', '')[:220] for item in citations[:4]])}\n\n"
                 "请只输出 JSON。"
             ),
             temperature=0,

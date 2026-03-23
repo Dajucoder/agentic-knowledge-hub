@@ -12,7 +12,7 @@ settings = get_settings()
 app = FastAPI(
     title="企业知识中台问答系统",
     description="基于多智能体 + 多模态 RAG 的企业知识问答服务",
-    version="0.1.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
