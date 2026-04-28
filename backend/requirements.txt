@@ -13,6 +13,6 @@ unstructured>=0.14.0
 pymysql>=1.1.1
 redis>=5.0.0
 pymilvus>=2.4.0
-prometheus-client>=0.20.0
+prometheus-client>=0.25.0
 prometheus-fastapi-instrumentator>=7.0.0
 pytest>=8.2.0
